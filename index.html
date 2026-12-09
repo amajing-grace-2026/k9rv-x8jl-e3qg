@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Amajing Sheet</title>
+<meta name="description" content="Spreadsheet gratis di browser: rumus, format Rupiah, filter, buka & simpan file Excel (.xlsx). Dari Amajing Labs.">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#0f766e">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="brand/ikon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="brand/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app" id="app">
+  <!-- ===== kepala ===== -->
+  <header class="top">
+    <img class="app-ikon" src="brand/ikon.svg" alt="" width="30" height="30">
+    <div class="doc">
+      <input id="docName" class="doc-name" value="Buku Kerja 1" aria-label="Nama dokumen" spellcheck="false">
+      <nav class="menubar" id="menubar">
+        <button data-menu="file">File</button>
+        <button data-menu="edit">Edit</button>
+        <button data-menu="sisip">Sisip</button>
+        <button data-menu="format">Format</button>
+        <button data-menu="data">Data</button>
+        <button data-menu="bantuan">Bantuan</button>
+      </nav>
+    </div>
+    <span class="save-state" id="saveState" title="Semua perubahan disimpan otomatis di perangkat ini">Tersimpan</span>
+    <button class="btn-save" id="btnSave" title="Simpan ke file Excel (Ctrl+S)">
+      <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4M5 21h14"/></svg><span>Simpan .xlsx</span>
+    </button>
+  </header>
+
+  <!-- ===== toolbar ===== -->
+  <div class="toolbar" id="toolbar" role="toolbar" aria-label="Alat format">
+    <button data-cmd="undo" title="Urungkan (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h11a5 5 0 0 1 0 10h-3"/></svg></button>
+    <button data-cmd="redo" title="Ulangi (Ctrl+Y)"><svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h3"/></svg></button>
+    <span class="sep"></span>
+    <select id="selFmt" title="Format angka">
+      <option value="General">Umum</option>
+      <option value="#,##0">Angka 1.000</option>
+      <option value="#,##0.00">Angka 1.000,00</option>
+      <option value="&quot;Rp &quot;#,##0">Rupiah</option>
+      <option value="0%">Persen</option>
+      <option value="0.00%">Persen 0,00%</option>
+      <option value="dd/mm/yyyy">Tanggal 09/12/2026</option>
+      <option value="d mmmm yyyy">Tanggal 9 Desember 2026</option>
+      <option value="dddd, d mmmm yyyy">Hari, tanggal</option>
+      <option value="hh:mm">Jam 13:30</option>
+      <option value="@">Teks</option>
+      <option value="__custom" hidden>Kustom</option>
+    </select>
+    <button data-cmd="fmtRp" title="Format Rupiah" class="txt">Rp</button>
+    <button data-cmd="fmtPct" title="Format persen" class="txt">%</button>
+    <button data-cmd="decLess" title="Kurangi desimal" class="txt small">,0←</button>
+    <button data-cmd="decMore" title="Tambah desimal" class="txt small">,00→</button>
+    <span class="sep"></span>
+    <select id="selSize" title="Ukuran huruf">
+      <option>8</option><option>9</option><option>10</option><option selected>11</option><option>12</option><option>14</option><option>16</option><option>18</option><option>20</option><option>24</option><option>28</option><option>36</option>
+    </select>
+    <button data-cmd="bold" title="Tebal (Ctrl+B)" class="txt"><b>B</b></button>
+    <button data-cmd="italic" title="Miring (Ctrl+I)" class="txt"><i>I</i></button>
+    <button data-cmd="underline" title="Garis bawah (Ctrl+U)" class="txt"><u>U</u></button>
+    <button data-cmd="strike" title="Coret" class="txt"><s>S</s></button>
+    <button data-cmd="fontColor" title="Warna huruf" class="color-btn"><span class="glyph">A</span><i class="bar" id="barFc"></i></button>
+    <button data-cmd="fillColor" title="Warna isi sel" class="color-btn"><svg viewBox="0 0 24 24"><path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2a2 2 0 0 0 2.8 0L19 11Z"/><path d="M5 2l5 5"/><path d="M21 16s-2 2.2-2 3.5a2 2 0 0 0 4 0c0-1.3-2-3.5-2-3.5Z"/></svg><i class="bar" id="barBg"></i></button>
+    <span class="sep"></span>
+    <button data-cmd="alignLeft" title="Rata kiri"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h12M3 18h16"/></svg></button>
+    <button data-cmd="alignCenter" title="Rata tengah"><svg viewBox="0 0 24 24"><path d="M3 6h18M6 12h12M5 18h14"/></svg></button>
+    <button data-cmd="alignRight" title="Rata kanan"><svg viewBox="0 0 24 24"><path d="M3 6h18M9 12h12M5 18h16"/></svg></button>
+    <button data-cmd="wrap" title="Bungkus teks (teks turun ke baris baru)"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h15a3 3 0 0 1 0 6h-4"/><path d="m16 16-2 2 2 2"/><path d="M3 18h7"/></svg></button>
+    <button data-cmd="borders" title="Garis tepi"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="1"/><path d="M3 12h18M12 3v18"/></svg></button>
+    <button data-cmd="merge" title="Gabung sel"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="1"/><path d="m8 12 3 0M16 12h-3M8 12l2-2M8 12l2 2M16 12l-2-2M16 12l-2 2"/></svg></button>
+    <span class="sep"></span>
+    <button data-cmd="autosum" title="Jumlah otomatis (Alt+=)" class="txt">Σ</button>
+    <button data-cmd="sortAsc" title="Urutkan A→Z / kecil→besar"><svg viewBox="0 0 24 24"><path d="M7 4v16m0 0-3-3m3 3 3-3"/><path d="M14 4h6l-6 7h6M14 14h6M14 20h6M17 14v6"/></svg></button>
+    <button data-cmd="sortDesc" title="Urutkan Z→A / besar→kecil"><svg viewBox="0 0 24 24"><path d="M7 20V4m0 0L4 7m3-3 3 3"/><path d="M14 4h6l-6 7h6M14 14h6M14 20h6M17 14v6"/></svg></button>
+    <button data-cmd="filter" title="Filter"><svg viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8L3 5Z"/></svg></button>
+    <button data-cmd="freeze" title="Bekukan baris/kolom"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="1"/><path d="M3 9h18M9 3v18"/></svg></button>
+    <button data-cmd="find" title="Cari & ganti (Ctrl+F)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg></button>
+  </div>
+
+  <!-- ===== bilah rumus ===== -->
+  <div class="fbar">
+    <input id="nameBox" class="name-box" aria-label="Alamat sel" spellcheck="false" autocomplete="off">
+    <button class="fx" id="btnFx" title="Sisipkan fungsi">ƒx</button>
+    <textarea id="fInput" class="f-input" rows="1" aria-label="Isi sel / rumus" spellcheck="false" autocomplete="off"></textarea>
+  </div>
+
+  <!-- ===== grid ===== -->
+  <div class="grid-wrap" id="gridWrap">
+    <div class="scroller" id="scroller" tabindex="-1"><div id="spacer"></div></div>
+    <canvas id="grid"></canvas>
+    <textarea id="editor" class="editor" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="Penyunting sel"></textarea>
+    <div class="ac" id="ac" hidden></div>
+    <div class="hint" id="hint" hidden></div>
+  </div>
+
+  <!-- ===== tab sheet + status ===== -->
+  <div class="bottom">
+    <button class="add-sheet" id="addSheet" title="Tambah sheet">+</button>
+    <div class="tabs" id="tabs"></div>
+    <div class="status" id="status"></div>
+    <select id="zoom" title="Perbesar/perkecil">
+      <option value="0.5">50%</option><option value="0.75">75%</option><option value="0.9">90%</option><option value="1" selected>100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option>
+    </select>
+  </div>
+  <footer class="foot">
+    Dibuat oleh<img class="logo-inline" src="brand/logo-kecil.svg" alt="Amajing Labs">
+    <span class="dot">·</span>
+    <a href="https://forms.gle/fZAtNMCwKqhQhgpKA" target="_blank" rel="noopener">💬 Kirim masukan</a>
+    <span class="dot">·</span>
+    <a href="https://saweria.co/amajinglabs" target="_blank" rel="noopener">☕ Traktir kopi</a>
+    <span class="dot" data-inst hidden>·</span>
+    <a href="#" id="installLink" data-inst hidden>⬇️ Instal</a>
+  </footer>
+</div>
+
+<div class="menu" id="menu" hidden></div>
+<div class="toast" id="toast" hidden></div>
+<input type="file" id="fileInput" accept=".xlsx,.xlsm,.csv,.tsv,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" hidden>
+
+<!-- dialog umum -->
+<div class="modal-bg" id="modalBg" hidden>
+  <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
+</div>
+
+<script src="js/format.js"></script>
+<script src="js/formula.js"></script>
+<script src="js/xlsx.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
