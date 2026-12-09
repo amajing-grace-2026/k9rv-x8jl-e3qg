@@ -58,15 +58,13 @@
     <button data-cmd="decLess" title="Kurangi desimal" class="txt small">,0←</button>
     <button data-cmd="decMore" title="Tambah desimal" class="txt small">,00→</button>
     <span class="sep"></span>
-    <select id="selSize" title="Ukuran huruf">
-      <option>8</option><option>9</option><option>10</option><option selected>11</option><option>12</option><option>14</option><option>16</option><option>18</option><option>20</option><option>24</option><option>28</option><option>36</option>
-    </select>
+    <span class="combo" id="sizeCombo"><input id="selSize" title="Ukuran huruf (ketik angka lalu Enter)" inputmode="decimal" autocomplete="off" spellcheck="false" value="11" aria-label="Ukuran huruf"><button data-cmd="sizeMenu" class="dd" title="Pilih ukuran huruf"><svg viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></button></span>
     <button data-cmd="bold" title="Tebal (Ctrl+B)" class="txt"><b>B</b></button>
     <button data-cmd="italic" title="Miring (Ctrl+I)" class="txt"><i>I</i></button>
     <button data-cmd="underline" title="Garis bawah (Ctrl+U)" class="txt"><u>U</u></button>
     <button data-cmd="strike" title="Coret" class="txt"><s>S</s></button>
-    <button data-cmd="fontColor" title="Warna huruf" class="color-btn"><span class="glyph">A</span><i class="bar" id="barFc"></i></button>
-    <button data-cmd="fillColor" title="Warna isi sel" class="color-btn"><svg viewBox="0 0 24 24"><path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2a2 2 0 0 0 2.8 0L19 11Z"/><path d="M5 2l5 5"/><path d="M21 16s-2 2.2-2 3.5a2 2 0 0 0 4 0c0-1.3-2-3.5-2-3.5Z"/></svg><i class="bar" id="barBg"></i></button>
+    <span class="split"><button data-cmd="fontColor" title="Warna huruf (pakai warna di garis bawah)" class="color-btn"><span class="glyph">A</span><i class="bar" id="barFc"></i></button><button data-cmd="fontColorMenu" class="dd" title="Pilih warna huruf"><svg viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></button></span>
+    <span class="split"><button data-cmd="fillColor" title="Warna isi sel (pakai warna di garis bawah)" class="color-btn"><svg viewBox="0 0 24 24"><path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2a2 2 0 0 0 2.8 0L19 11Z"/><path d="M5 2l5 5"/><path d="M21 16s-2 2.2-2 3.5a2 2 0 0 0 4 0c0-1.3-2-3.5-2-3.5Z"/></svg><i class="bar" id="barBg"></i></button><button data-cmd="fillColorMenu" class="dd" title="Pilih warna isi sel"><svg viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg></button></span>
     <span class="sep"></span>
     <button data-cmd="alignLeft" title="Rata kiri"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h12M3 18h16"/></svg></button>
     <button data-cmd="alignCenter" title="Rata tengah"><svg viewBox="0 0 24 24"><path d="M3 6h18M6 12h12M5 18h14"/></svg></button>
@@ -78,6 +76,7 @@
     <button data-cmd="autosum" title="Jumlah otomatis (Alt+=)" class="txt">Σ</button>
     <button data-cmd="sortAsc" title="Urutkan A→Z / kecil→besar"><svg viewBox="0 0 24 24"><path d="M7 4v16m0 0-3-3m3 3 3-3"/><path d="M14 4h6l-6 7h6M14 14h6M14 20h6M17 14v6"/></svg></button>
     <button data-cmd="sortDesc" title="Urutkan Z→A / besar→kecil"><svg viewBox="0 0 24 24"><path d="M7 20V4m0 0L4 7m3-3 3 3"/><path d="M14 4h6l-6 7h6M14 14h6M14 20h6M17 14v6"/></svg></button>
+    <button data-cmd="image" title="Sisipkan gambar"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 17-5-5-9 8"/></svg></button>
     <button data-cmd="chart" title="Sisipkan grafik"><svg viewBox="0 0 24 24"><path d="M4 20h16M7 16v-5M12 16V6M17 16v-8"/></svg></button>
     <button data-cmd="filter" title="Filter"><svg viewBox="0 0 24 24"><path d="M3 5h18l-7 8v6l-4 2v-8L3 5Z"/></svg></button>
     <button data-cmd="freeze" title="Bekukan baris/kolom"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="1"/><path d="M3 9h18M9 3v18"/></svg></button>
@@ -103,7 +102,7 @@
   <!-- ===== tab sheet + status ===== -->
   <div class="bottom">
     <button class="add-sheet" id="addSheet" title="Tambah sheet">+</button>
-    <div class="tabs" id="tabs"></div>
+    <div class="tabs" id="tabs" data-noi18n></div>
     <div class="status" id="status"></div>
     <select id="zoom" title="Perbesar/perkecil">
       <option value="0.5">50%</option><option value="0.75">75%</option><option value="0.9">90%</option><option value="1" selected>100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option>
@@ -115,6 +114,8 @@
     <a href="https://forms.gle/fZAtNMCwKqhQhgpKA" target="_blank" rel="noopener">💬 Kirim masukan</a>
     <span class="dot">·</span>
     <a href="https://saweria.co/amajinglabs" target="_blank" rel="noopener">☕ Traktir kopi</a>
+    <span class="dot">·</span>
+    <a href="#" id="langLink" title="Ganti bahasa">🌐 English</a>
     <span class="dot" data-inst hidden>·</span>
     <a href="#" id="installLink" data-inst hidden>⬇️ Instal</a>
   </footer>
@@ -129,6 +130,7 @@
   <div class="modal" id="modal" role="dialog" aria-modal="true"></div>
 </div>
 
+<script src="js/i18n.js"></script>
 <script src="js/format.js"></script>
 <script src="js/formula.js"></script>
 <script src="js/xlsx.js"></script>

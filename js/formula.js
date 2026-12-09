@@ -988,9 +988,39 @@
     ROW: ['[ref]', 'Nomor baris'], COLUMN: ['[ref]', 'Nomor kolom'], ROWS: ['rentang', 'Jumlah baris'], COLUMNS: ['rentang', 'Jumlah kolom'], OFFSET: ['ref, baris, kolom, [tinggi], [lebar]', 'Rentang bergeser'], INDIRECT: ['teks_ref', 'Ref dari teks'],
   };
 
+  const HELP_EN = {
+    SUM: ['number1, [number2], …', 'Adds numbers'], AVERAGE: ['number1, [number2], …', 'Average'], MIN: ['number1, …', 'Smallest value'], MAX: ['number1, …', 'Largest value'],
+    COUNT: ['value1, …', 'Counts cells with numbers'], COUNTA: ['value1, …', 'Counts non-empty cells'], COUNTBLANK: ['range', 'Counts empty cells'],
+    IF: ['condition, [if_true], [if_false]', 'Choose a result based on a condition'], IFS: ['condition1, result1, …', 'Several conditions in order'],
+    IFERROR: ['value, if_error', 'Replace an error result'], IFNA: ['value, if_na', 'Replace a #N/A result'], AND: ['logical1, …', 'TRUE if all are true'], OR: ['logical1, …', 'TRUE if any is true'], NOT: ['logical', 'Reverses TRUE/FALSE'],
+    SUMIF: ['range, criteria, [sum_range]', 'Sum with one condition'], SUMIFS: ['sum_range, range1, criteria1, …', 'Sum with several conditions'],
+    COUNTIF: ['range, criteria', 'Count with one condition'], COUNTIFS: ['range1, criteria1, …', 'Count with several conditions'],
+    AVERAGEIF: ['range, criteria, [average_range]', 'Average with a condition'], AVERAGEIFS: ['average_range, range1, criteria1, …', 'Average with several conditions'],
+    MAXIFS: ['max_range, range1, criteria1, …', 'Max with conditions'], MINIFS: ['min_range, range1, criteria1, …', 'Min with conditions'],
+    VLOOKUP: ['lookup_value, table, col_index, [approximate]', 'Look down the first column of a table (use FALSE for exact)'], HLOOKUP: ['lookup_value, table, row_index, [approximate]', 'Look across the first row'],
+    XLOOKUP: ['lookup_value, lookup_range, return_range, [if_not_found], [mode], [direction]', 'Modern lookup, exact by default'],
+    MATCH: ['lookup_value, range, [type]', 'Position of a value in a range (0 = exact)'], XMATCH: ['lookup_value, range, [mode], [direction]', 'Position of a value (exact by default)'],
+    INDEX: ['range, row, [column]', 'Value at a given position'], CHOOSE: ['index, value1, value2, …', 'Pick the n-th value'],
+    ROUND: ['number, digits', 'Rounds a number'], ROUNDUP: ['number, digits', 'Rounds up'], ROUNDDOWN: ['number, digits', 'Rounds down'], INT: ['number', 'Rounds down to an integer'], ABS: ['number', 'Absolute value'],
+    MOD: ['number, divisor', 'Remainder'], POWER: ['number, power', 'Power'], SQRT: ['number', 'Square root'], CEILING: ['number, multiple', 'Round up to a multiple'], FLOOR: ['number, multiple', 'Round down to a multiple'], MROUND: ['number, multiple', 'Round to the nearest multiple'],
+    SUMPRODUCT: ['array1, [array2], …', 'Sum of products'], PRODUCT: ['number1, …', 'Product'], MEDIAN: ['number1, …', 'Middle value'], LARGE: ['range, k', 'k-th largest value'], SMALL: ['range, k', 'k-th smallest value'], RANK: ['number, range, [order]', 'Rank of a number'],
+    STDEV: ['number1, …', 'Sample standard deviation'], SUBTOTAL: ['function_code, range1, …', 'Subtotal (109 = sum, ignore hidden rows)'],
+    CONCAT: ['text1, …', 'Joins text'], CONCATENATE: ['text1, …', 'Joins text'], TEXTJOIN: ['delimiter, ignore_empty, text1, …', 'Joins text with a delimiter'],
+    LEFT: ['text, [count]', 'Characters from the left'], RIGHT: ['text, [count]', 'Characters from the right'], MID: ['text, start, count', 'Characters from the middle'], LEN: ['text', 'Length of text'],
+    UPPER: ['text', 'Upper case'], LOWER: ['text', 'Lower case'], PROPER: ['text', 'Capitalize Each Word'], TRIM: ['text', 'Removes extra spaces'],
+    SUBSTITUTE: ['text, old, new, [instance]', 'Replaces text'], REPLACE: ['text, start, count, new', 'Replaces part of a text'], FIND: ['find, text, [start]', 'Position of text (case-sensitive)'], SEARCH: ['find, text, [start]', 'Position of text (not case-sensitive)'],
+    TEXT: ['value, format', 'Turns a number into formatted text, e.g. "dd/mm/yyyy" or "#,##0"'], VALUE: ['text', 'Turns text into a number'], REPT: ['text, count', 'Repeats text'],
+    TEXTBEFORE: ['text, delimiter, [instance]', 'Text before a delimiter'], TEXTAFTER: ['text, delimiter, [instance]', 'Text after a delimiter'],
+    TODAY: ['', "Today's date"], NOW: ['', 'Current date and time'], DATE: ['year, month, day', 'Makes a date'], YEAR: ['date', 'Year'], MONTH: ['date', 'Month'], DAY: ['date', 'Day of the month'],
+    WEEKDAY: ['date, [type]', 'Day of the week'], EOMONTH: ['date, months', 'End of month'], EDATE: ['date, months', 'Date n months later'], DATEDIF: ['start, end, unit', 'Difference between dates: "Y", "M", "D"'],
+    NETWORKDAYS: ['start, end, [holidays]', 'Number of working days'], WORKDAY: ['start, days, [holidays]', 'Date after n working days'], DAYS: ['end, start', 'Days between dates'],
+    ISBLANK: ['value', 'Is it empty'], ISNUMBER: ['value', 'Is it a number'], ISTEXT: ['value', 'Is it text'], ISERROR: ['value', 'Is it an error'],
+    ROW: ['[ref]', 'Row number'], COLUMN: ['[ref]', 'Column number'], ROWS: ['range', 'Number of rows'], COLUMNS: ['range', 'Number of columns'], OFFSET: ['ref, rows, cols, [height], [width]', 'Shifted range'], INDIRECT: ['ref_text', 'Reference from text'],
+  };
+
   G.SheetFormula = {
     Engine, FErr, E, isErr, parse, tokenize, transformRefs, shiftFormula, structuralFormula, renameSheetInFormula, normalizeFormula, refsIn,
-    colName, colIndex, addr, rangeAddr, quoteSheet, KEY, MAXR, MAXC, FN, HELP, cmp, toStr,
+    colName, colIndex, addr, rangeAddr, quoteSheet, KEY, MAXR, MAXC, FN, HELP, HELP_EN, cmp, toStr,
     fnNames: () => Object.keys(FN).sort(),
   };
 })(typeof window !== 'undefined' ? window : globalThis);

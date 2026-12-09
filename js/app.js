@@ -2,6 +2,8 @@
 (function () {
   'use strict';
   const SF = window.SheetFormat; const FX = window.SheetFormula; const XL = window.SheetXlsx;
+  const L = (id, en) => (window.I18N && window.I18N.lang === 'en' ? en : id);
+  const HLP = () => (window.I18N && window.I18N.lang === 'en' ? FX.HELP_EN : FX.HELP);
   const { KEY, MAXR, MAXC } = FX;
   const $ = (id) => document.getElementById(id);
 
@@ -73,7 +75,7 @@
   function snapshot() {
     return {
       active: si, sel: { ...sel },
-      sheets: wb.sheets.map((s) => ({ ...s, cells: new Map(s.cells), colW: { ...s.colW }, rowH: { ...s.rowH }, colHidden: { ...s.colHidden }, rowHidden: { ...s.rowHidden }, rowUser: { ...s.rowUser }, merges: s.merges.map((m) => ({ ...m })), freeze: { ...s.freeze }, filter: s.filter ? JSON.parse(JSON.stringify(s.filter)) : null, fh: (s.fh || []).slice(), charts: (s.charts || []).map((c) => JSON.parse(JSON.stringify(c))) })),
+      sheets: wb.sheets.map((s) => ({ ...s, cells: new Map(s.cells), colW: { ...s.colW }, rowH: { ...s.rowH }, colHidden: { ...s.colHidden }, rowHidden: { ...s.rowHidden }, rowUser: { ...s.rowUser }, merges: s.merges.map((m) => ({ ...m })), freeze: { ...s.freeze }, filter: s.filter ? JSON.parse(JSON.stringify(s.filter)) : null, fh: (s.fh || []).slice(), charts: (s.charts || []).map((c) => (c.kind === 'img' ? { ...c, a: { ...c.a } } : JSON.parse(JSON.stringify(c)))) })),
     };
   }
   function pushUndo() {
@@ -260,6 +262,7 @@
     if (v.fr) ctx.fillRect(0, HH + v.fh - px, v.W, 2 * px * Math.max(1, Math.round(dpr)));
     if (v.fc) ctx.fillRect(hw + v.fw - px, 0, 2 * px * Math.max(1, Math.round(dpr)), v.H);
     drawCharts(v);
+    positionImgBar(v);
     if (edit) positionEditor();
   }
 
@@ -300,6 +303,10 @@
       if (hasContent(cell)) texts.push([m.r1, m.c1, cell, st, { x, y, w, h }]);
       if (st.bd) bordered.push([m.r1, m.c1, st.bd, { x, y, w, h }]);
     }
+    // gambar: di bawah teks (semi transparan, garis sel tetap tampak) lalu gambar di dalam sel
+    const imgs = sh.charts && sh.charts.length ? sheetImgs(sh) : [];
+    const hasUnder = imgs.length ? paintUnder(imgs, X, Y, null) : false;
+    if (imgs.length) paintCellImgs(sh, imgs, g);
     // teks
     let lastFont = '';
     for (const [r, c, cell, st, mr] of texts) {
@@ -319,8 +326,8 @@
           else if (!mr) {
             const free = (cc) => cc >= 0 && cc < geo.nC && !hasContent(sh.cells.get(KEY(r, cc))) && !(mm && mm.get(KEY(r, cc)));
             const need = tw + 8;
-            if (al === 'left' || al === 'center') { let cc = c + 1; while (clipR - x < need && free(cc) && cc < c + 40) { const ww = colWidth(sh, cc); const nst = styleOf(sh.cells.get(KEY(r, cc))); if (!nst.bg) { ctx.fillStyle = '#fff'; ctx.fillRect(clipR - px, y, ww + px - px, h - px); } clipR += ww; cc++; } }
-            if (al === 'right' || al === 'center') { let cc = c - 1; while (clipR - clipL < need && free(cc) && cc >= g.minC && cc > c - 40) { const ww = colWidth(sh, cc); const nst = styleOf(sh.cells.get(KEY(r, cc))); if (!nst.bg) { ctx.fillStyle = '#fff'; ctx.fillRect(clipL - ww, y, ww, h - px); } clipL -= ww; cc--; } }
+            if (al === 'left' || al === 'center') { let cc = c + 1; while (clipR - x < need && free(cc) && cc < c + 40) { const ww = colWidth(sh, cc); const nst = styleOf(sh.cells.get(KEY(r, cc))); if (!nst.bg) { ctx.fillStyle = '#fff'; ctx.fillRect(clipR - px, y, ww + px - px, h - px); if (hasUnder) paintUnder(imgs, X, Y, { x: clipR - px, y, w: ww, h: h - px }); } clipR += ww; cc++; } }
+            if (al === 'right' || al === 'center') { let cc = c - 1; while (clipR - clipL < need && free(cc) && cc >= g.minC && cc > c - 40) { const ww = colWidth(sh, cc); const nst = styleOf(sh.cells.get(KEY(r, cc))); if (!nst.bg) { ctx.fillStyle = '#fff'; ctx.fillRect(clipL - ww, y, ww, h - px); if (hasUnder) paintUnder(imgs, X, Y, { x: clipL - ww, y, w: ww, h: h - px }); } clipL -= ww; cc--; } }
           }
         }
       }
@@ -615,7 +622,7 @@
     if (!m) return null;
     const part = m[2].toUpperCase();
     const list = FN_NAMES.filter((n) => n.startsWith(part));
-    list.sort((a, b) => (FX.HELP[b] ? 1 : 0) - (FX.HELP[a] ? 1 : 0) || a.length - b.length || a.localeCompare(b));
+    list.sort((a, b) => (HLP()[b] ? 1 : 0) - (HLP()[a] ? 1 : 0) || a.length - b.length || a.localeCompare(b));
     if (!list.length || (list.length === 1 && list[0] === part && /\($/.test(edit.text.slice(pos, pos + 1)))) return null;
     return { start: pos - m[2].length, end: pos, list: list.slice(0, 12) };
   }
@@ -623,7 +630,7 @@
     const s = acState();
     if (!s) { acBox.hidden = true; return; }
     if (edit.acIdx >= s.list.length) edit.acIdx = 0;
-    acBox.innerHTML = s.list.map((n, i) => '<div data-i="' + i + '" class="' + (i === edit.acIdx ? 'on' : '') + '"><b>' + n + '</b><span>' + (FX.HELP[n] ? esc(FX.HELP[n][1]) : '') + '</span></div>').join('');
+    acBox.innerHTML = s.list.map((n, i) => '<div data-i="' + i + '" class="' + (i === edit.acIdx ? 'on' : '') + '"><b>' + n + '</b><span>' + (HLP()[n] ? esc(HLP()[n][1]) : '') + '</span></div>').join('');
     placeFloat(acBox, true);
     acBox.hidden = false;
     acBox._s = s;
@@ -662,7 +669,7 @@
     }
     const top = stack[stack.length - 1];
     if (!top || !top.name || !FX.FN[top.name]) { hintBox.hidden = true; return; }
-    name = top.name; const h = FX.HELP[name];
+    name = top.name; const h = HLP()[name];
     const args = h ? h[0].split(/,\s*/) : ['…'];
     const argIdx = Math.min(top.arg, args.length - 1 + (args[args.length - 1] === '…' ? 0 : 0));
     let ai = top.arg; if (ai >= args.length) { const rep = args.findIndex((a) => a === '…'); ai = rep > 0 ? rep - 1 : args.length - 1; }
@@ -727,8 +734,9 @@
   }
   function setAlign(al) { const cur = activeStyle().al; applyStyle((st) => { if (cur === al) delete st.al; else st.al = al; }); changed(); }
   function setFontSize(n) { const rows = applyStyle((st) => { st.fs = n; }); autoFitRows(S(), [...rows]); changed(true); }
-  function setColor(k, col) { applyStyle((st) => { if (col) st[k] = col; else delete st[k]; }); changed(); if (col) lastColors[k] = col; updateColorBars(); }
+  function setColor(k, col) { applyStyle((st) => { if (col) st[k] = col; else delete st[k]; }); changed(); if (col) { lastColors[k] = col; try { localStorage.setItem('amjsheet.colors', JSON.stringify(lastColors)); } catch (e) { /* abaikan */ } } updateColorBars(); }
   const lastColors = { fc: '#d93025', bg: '#fff2cc' };
+  try { Object.assign(lastColors, JSON.parse(localStorage.getItem('amjsheet.colors') || '{}')); } catch (e) { /* abaikan */ }
   function setBorders(kind) {
     const g = selRange(); const e = effRange(g);
     applyStyle((st, r, c) => {
@@ -754,6 +762,7 @@
       else putCell(sh, r, c, { s: cell.s });
     });
     if (what !== 'contents') sh.merges = sh.merges.filter((m) => !(m.r1 >= g.r1 && m.r2 <= g.r2 && m.c1 >= g.c1 && m.c2 <= g.c2));
+    if (what !== 'format') removeCellImgs(sh, g);
     changed(what !== 'contents');
   }
   function toggleMerge() {
@@ -968,7 +977,7 @@
     menuEl.innerHTML = '<div class="fpop"><button data-a="asc">↑ Urutkan A→Z</button><button data-a="desc">↓ Urutkan Z→A</button><hr>' +
       '<div class="lbl">Tampilkan nilai di kolom ' + FX.colName(c) + '</div><input type="search" placeholder="Cari…" id="fpSearch">' +
       '<div class="list" id="fpList"><label><input type="checkbox" id="fpAll"> <b>(Pilih semua)</b></label>' +
-      items.map(([t, n], i) => '<label data-t="' + esc(t.toLowerCase()) + '"><input type="checkbox" data-i="' + i + '"' + (excluded.has(t) ? '' : ' checked') + '> <span>' + esc(t.length > 60 ? t.slice(0, 60) + '…' : t) + '</span><small>' + n + '</small></label>').join('') +
+      items.map(([t, n], i) => '<label data-t="' + esc(t.toLowerCase()) + '"><input type="checkbox" data-i="' + i + '"' + (excluded.has(t) ? '' : ' checked') + '> <span data-noi18n>' + esc(t.length > 60 ? t.slice(0, 60) + '…' : t) + '</span><small>' + n + '</small></label>').join('') +
       '</div><div class="row"><button class="btn" data-a="clear">Hapus filter kolom</button><button class="btn primary" data-a="ok">OK</button></div></div>';
     showMenuAt(clientX, clientY, true);
     const list = $('fpList'); const all = $('fpAll');
@@ -1160,6 +1169,7 @@
     const text = e.clipboardData.getData('text/plain');
     if (clip && (text === clip.text || (!text && clip))) pasteInternal(clip);
     else if (text) pasteText(text);
+    else { const f = [...(e.clipboardData.files || [])].find((x) => /^image\//.test(x.type)); if (f) addImageFile(f); }
   });
   function gridFocused() { const a = document.activeElement; return a === editor || a === scroller || a === document.body || a === canvas; }
   async function menuPaste(valuesOnly) {
@@ -1297,13 +1307,16 @@
     tabs.innerHTML = wb.sheets.map((s, i) => '<button class="tab' + (i === si ? ' on' : '') + '" data-i="' + i + '">' + esc(s.name) + '</button>').join('');
     const on = tabs.querySelector('.on'); if (on) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
+  let tabTap = { i: -1, t: 0 };
   $('tabs').addEventListener('click', (e) => {
     const b = e.target.closest('.tab'); if (!b || b.querySelector('input')) return;
-    const i = +b.dataset.i;
+    const i = +b.dataset.i; const now = Date.now();
+    // klik dua kali (juga ketuk dua kali di HP) → ganti nama
+    if (tabTap.i === i && now - tabTap.t < 450 && i === si) { tabTap = { i: -1, t: 0 }; if (edit) commitEdit(); startRenameTab(i); return; }
+    tabTap = { i, t: now };
     if (edit && canPoint()) { switchSheet(i, true); return; }
     switchSheet(i);
   });
-  $('tabs').addEventListener('dblclick', (e) => { const b = e.target.closest('.tab'); if (b) startRenameTab(+b.dataset.i); });
   $('tabs').addEventListener('contextmenu', (e) => {
     const b = e.target.closest('.tab'); if (!b) return; e.preventDefault();
     const i = +b.dataset.i; switchSheet(i);
@@ -1341,7 +1354,7 @@
     const fmtSel = $('selFmt'); const nf = st.nf || 'General';
     const opt = [...fmtSel.options].find((o) => o.value === nf);
     if (opt) fmtSel.value = nf; else { fmtSel.options[fmtSel.options.length - 1].textContent = 'Kustom: ' + nf.slice(0, 24); fmtSel.value = '__custom'; }
-    $('selSize').value = String(st.fs || 11);
+    if (document.activeElement !== $('selSize')) $('selSize').value = String(st.fs || 11);
     updateStatus(g);
   }
   let statusTimer = 0;
@@ -1402,7 +1415,7 @@
       ['Cari & ganti', () => openFind(true), false, 'Ctrl+H'],
     ],
     sisip: () => [
-      ['Grafik…', () => chartDialog()], '-',
+      ['Gambar…', insertImage], ['Grafik…', () => chartDialog()], '-',
       ['Baris di atas', () => insertRows(false)], ['Baris di bawah', () => insertRows(true)], ['Kolom di kiri', () => insertCols(false)], ['Kolom di kanan', () => insertCols(true)], '-',
       ['Sheet baru', addSheet], ['Fungsi…', fnDialog], ['Tanggal hari ini', () => insertNow('date'), false, 'Ctrl+;'], ['Jam sekarang', () => insertNow('time'), false, 'Ctrl+Shift+;'],
     ],
@@ -1418,7 +1431,7 @@
       [S().filter ? 'Matikan filter' : 'Pasang filter', toggleFilter], ['Hapus baris duplikat…', dedupeDialog], '-',
       ['Bekukan baris atas', () => setFreeze(1, 0)], ['Bekukan kolom pertama', () => setFreeze(0, 1)], ['Bekukan sampai sel aktif', () => setFreeze(sel.ar, sel.ac)], ['Lepas bekuan', () => setFreeze(0, 0), !(S().freeze.r || S().freeze.c)],
     ],
-    bantuan: () => [['Pintasan keyboard', keysDialog], ['Daftar fungsi', fnDialog], ['Tentang Amajing Sheet', aboutDialog]],
+    bantuan: () => [['Bahasa / Language', () => { const r = document.querySelector('[data-menu="bantuan"]').getBoundingClientRect(); langMenu(r.left, r.bottom + 2); }], '-', ['Pintasan keyboard', keysDialog], ['Daftar fungsi', fnDialog], ['Tentang Amajing Sheet', aboutDialog]],
   };
   $('menubar').addEventListener('click', (e) => {
     const b = e.target.closest('button[data-menu]'); if (!b) return;
@@ -1451,15 +1464,42 @@
       undo, redo, bold: () => toggleStyle('b'), italic: () => toggleStyle('i'), underline: () => toggleStyle('u'), strike: () => toggleStyle('s'),
       fmtRp: () => setNumFmt('"Rp "#,##0'), fmtPct: () => setNumFmt('0%'), decLess: () => changeDecimals(-1), decMore: () => changeDecimals(1),
       alignLeft: () => setAlign('left'), alignCenter: () => setAlign('center'), alignRight: () => setAlign('right'), wrap: toggleWrap, merge: toggleMerge,
-      chart: () => chartDialog(), autosum: autoSum, sortAsc: () => sortCmd(true), sortDesc: () => sortCmd(false), filter: toggleFilter, find: () => openFind(true),
+      chart: () => chartDialog(), image: insertImage, autosum: autoSum, sortAsc: () => sortCmd(true), sortDesc: () => sortCmd(false), filter: toggleFilter, find: () => openFind(true),
       borders: () => bordersMenu(r.left, r.bottom + 4), freeze: () => freezeMenu(r.left, r.bottom + 4),
-      fontColor: () => paletteMenu('fc', r.left, r.bottom + 4), fillColor: () => paletteMenu('bg', r.left, r.bottom + 4),
+      fontColor: () => setColor('fc', lastColors.fc), fillColor: () => setColor('bg', lastColors.bg),
+      fontColorMenu: () => { const s = b.parentNode.getBoundingClientRect(); paletteMenu('fc', s.left, s.bottom + 4); },
+      fillColorMenu: () => { const s = b.parentNode.getBoundingClientRect(); paletteMenu('bg', s.left, s.bottom + 4); },
+      sizeMenu: () => { const s = b.parentNode.getBoundingClientRect(); sizeMenu(s.left, s.bottom + 4); },
     };
     if (map[cmd]) map[cmd]();
-    if (!['borders', 'freeze', 'fontColor', 'fillColor', 'find', 'chart'].includes(cmd)) focusGrid();
+    if (!['borders', 'freeze', 'fontColorMenu', 'fillColorMenu', 'sizeMenu', 'find', 'chart', 'image'].includes(cmd)) focusGrid();
   });
   $('selFmt').onchange = (e) => { if (e.target.value !== '__custom') setNumFmt(e.target.value); focusGrid(); };
-  $('selSize').onchange = (e) => { setFontSize(+e.target.value); focusGrid(); };
+  const SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48, 72];
+  function applySizeInput(back) {
+    const inp = $('selSize'); const n = parseFloat(String(inp.value).replace(',', '.'));
+    if (!isFinite(n) || n < 1 || n > 409) { toast('Ukuran huruf harus angka 1 sampai 409'); inp.value = String(activeStyle().fs || 11); return; }
+    const v = Math.round(n * 2) / 2; inp.value = String(v);
+    if (v !== (activeStyle().fs || 11)) setFontSize(v);
+    if (back) focusGrid();
+  }
+  $('selSize').addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    const inp = e.target;
+    if (e.key === 'Enter') { e.preventDefault(); applySizeInput(true); }
+    else if (e.key === 'Escape') { inp.value = String(activeStyle().fs || 11); focusGrid(); }
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault(); const cur = parseFloat(String(inp.value).replace(',', '.')) || 11;
+      const nx = e.key === 'ArrowUp' ? (SIZES.find((s) => s > cur) || Math.min(409, cur + 4)) : ([...SIZES].reverse().find((s) => s < cur) || Math.max(1, cur - 1));
+      inp.value = String(nx); applySizeInput(false);
+    }
+  });
+  $('selSize').addEventListener('focus', (e) => { if (edit) commitEdit(); setTimeout(() => e.target.select(), 0); });
+  $('selSize').addEventListener('change', () => applySizeInput(false));
+  function sizeMenu(x, y) {
+    const cur = activeStyle().fs || 11;
+    openMenu(SIZES.map((s) => [(s === cur ? '✓ ' : '') + s, () => { $('selSize').value = String(s); setFontSize(s); updateUI(); }]), x, y);
+  }
   $('zoom').onchange = (e) => setZoom(+e.target.value);
   function setZoom(z) {
     const v = vp(); const topR = idxAt(geo.rowY, geo.nR, v.sy); const leftC = idxAt(geo.colX, geo.nC, v.sx);
@@ -1491,9 +1531,9 @@
     modal('<h2>Sisipkan fungsi</h2><input type="search" id="fnq" placeholder="Cari fungsi, mis. jumlah, cari, tanggal…"><div class="fnlist" id="fnl"></div><div class="row"><button class="btn" data-x="close">Tutup</button></div>');
     const render = (q) => {
       q = q.toLowerCase();
-      $('fnl').innerHTML = names.filter((n) => !q || n.toLowerCase().includes(q) || (FX.HELP[n] && FX.HELP[n][1].toLowerCase().includes(q)))
-        .sort((a, b) => (FX.HELP[b] ? 1 : 0) - (FX.HELP[a] ? 1 : 0) || a.localeCompare(b))
-        .map((n) => '<div data-n="' + n + '"><b>' + n + '(' + (FX.HELP[n] ? esc(FX.HELP[n][0]) : '…') + ')</b>' + (FX.HELP[n] ? '<small>' + esc(FX.HELP[n][1]) + '</small>' : '') + '</div>').join('');
+      $('fnl').innerHTML = names.filter((n) => !q || n.toLowerCase().includes(q) || (HLP()[n] && HLP()[n][1].toLowerCase().includes(q)))
+        .sort((a, b) => (HLP()[b] ? 1 : 0) - (HLP()[a] ? 1 : 0) || a.localeCompare(b))
+        .map((n) => '<div data-n="' + n + '"><b>' + n + '(' + (HLP()[n] ? esc(HLP()[n][0]) : '…') + ')</b>' + (HLP()[n] ? '<small>' + esc(HLP()[n][1]) + '</small>' : '') + '</div>').join('');
     };
     render(''); $('fnq').oninput = (e) => render(e.target.value); $('fnq').focus();
     $('modal').onclick = (e) => {
@@ -1530,7 +1570,7 @@
     if (reg.r2 <= reg.r1) return toast('Pilih tabel datanya dulu');
     const hdr = looksLikeHeader(reg, reg.c1);
     modal('<h2>Hapus baris duplikat</h2><p>Area: <b>' + FX.rangeAddr(reg.r1, reg.c1, reg.r2, reg.c2) + '</b> (' + (reg.r2 - reg.r1 + 1) + ' baris)</p><label class="check"><input type="checkbox" id="dh"' + (hdr ? ' checked' : '') + '> Baris pertama adalah judul</label><label>Dianggap sama bila kolom ini sama</label><div id="dcols" style="max-height:180px;overflow:auto">' +
-      Array.from({ length: reg.c2 - reg.c1 + 1 }, (_, j) => '<label class="check"><input type="checkbox" data-c="' + (reg.c1 + j) + '" checked> Kolom ' + FX.colName(reg.c1 + j) + (hdr ? ' — ' + esc(displayText(si, reg.r1, reg.c1 + j)) : '') + '</label>').join('') +
+      Array.from({ length: reg.c2 - reg.c1 + 1 }, (_, j) => '<label class="check"><input type="checkbox" data-c="' + (reg.c1 + j) + '" checked> ' + L('Kolom ', 'Column ') + FX.colName(reg.c1 + j) + (hdr ? ' — ' + esc(displayText(si, reg.r1, reg.c1 + j)) : '') + '</label>').join('') +
       '</div><div class="row"><button class="btn" data-x="no">Batal</button><button class="btn primary" data-x="ok">Hapus duplikat</button></div>');
     $('modal').onclick = (e) => {
       const b = e.target.closest('[data-x]'); if (!b) return;
@@ -1557,8 +1597,26 @@
     modal('<h2>Pintasan keyboard</h2><table class="kbd-table">' + rows.map(([a, b]) => '<tr><td>' + esc(a) + '</td><td>' + esc(b) + '</td></tr>').join('') + '</table><div class="row"><button class="btn primary" data-x="ok">Tutup</button></div>');
     $('modal').onclick = (e) => { if (e.target.closest('[data-x]')) closeModal(); };
   }
+  function langMenu(x, y) {
+    const cur = window.I18N ? I18N.lang : 'id';
+    openMenu([[(cur === 'id' ? '✓ ' : '') + 'Bahasa Indonesia', () => setLang('id')], [(cur === 'en' ? '✓ ' : '') + 'English', () => setLang('en')]], x, y);
+  }
+  function setLang(l) {
+    if (!window.I18N) return;
+    I18N.set(l); updateLangLink();
+    for (const o of chartEls.values()) o.ch = null; // gambar ulang grafik (teks di kanvas)
+    renderTabs(); updateUI(); requestDraw();
+    toast(l === 'en' ? 'Language: English' : 'Bahasa: Indonesia');
+  }
+  function updateLangLink() { const a = $('langLink'); if (a) a.textContent = window.I18N && I18N.lang === 'en' ? '🌐 Bahasa Indonesia' : '🌐 English'; }
+  if ($('langLink')) { $('langLink').onclick = (e) => { e.preventDefault(); setLang(window.I18N && I18N.lang === 'en' ? 'id' : 'en'); }; updateLangLink(); }
   function aboutDialog() {
-    modal('<h2>Amajing Sheet</h2><p>Spreadsheet gratis yang berjalan di browser, tanpa akun dan tanpa internet setelah dibuka sekali. Data tersimpan otomatis di perangkat ini saja.</p><p>Bisa membuka dan menyimpan file Excel <b>.xlsx</b> dan CSV, ' + FN_NAMES.length + ' fungsi rumus (SUM, IF, VLOOKUP, XLOOKUP, SUMIFS, dll.), format Rupiah & tanggal Indonesia, filter, urut, bekukan baris, gabung sel.</p><p style="color:#667085">Belum didukung: grafik, pivot table, format bersyarat, makro. Saat membuka file Excel, bagian itu tidak ikut tampil.</p><p>Dibuat oleh Amajing Labs.</p><div class="row"><button class="btn primary" data-x="ok">Tutup</button></div>');
+    if (window.I18N && I18N.lang === 'en') {
+      modal('<h2>Amajing Sheet</h2><p>A free spreadsheet that runs in the browser, with no account and no internet needed after the first visit. Data is saved automatically on this device only.</p><p>Opens and saves Excel <b>.xlsx</b> and CSV files, with ' + FN_NAMES.length + ' formula functions (SUM, IF, VLOOKUP, XLOOKUP, SUMIFS, etc.), charts, pictures, Rupiah & Indonesian date formats, filter, sort, freeze panes and merged cells.</p><p style="color:#667085">Not supported yet: pivot tables, conditional formatting, macros. When an Excel file has these, they are not shown.</p><p>Made by Amajing Labs.</p><div class="row"><button class="btn primary" data-x="ok">Close</button></div>');
+      $('modal').onclick = (e) => { if (e.target.closest('[data-x]')) closeModal(); };
+      return;
+    }
+    modal('<h2>Amajing Sheet</h2><p>Spreadsheet gratis yang berjalan di browser, tanpa akun dan tanpa internet setelah dibuka sekali. Data tersimpan otomatis di perangkat ini saja.</p><p>Bisa membuka dan menyimpan file Excel <b>.xlsx</b> dan CSV, ' + FN_NAMES.length + ' fungsi rumus (SUM, IF, VLOOKUP, XLOOKUP, SUMIFS, dll.), grafik, gambar, format Rupiah & tanggal Indonesia, filter, urut, bekukan baris, gabung sel.</p><p style="color:#667085">Belum didukung: pivot table, format bersyarat, makro. Saat membuka file Excel, bagian itu tidak ikut tampil.</p><p>Dibuat oleh Amajing Labs.</p><div class="row"><button class="btn primary" data-x="ok">Tutup</button></div>');
     $('modal').onclick = (e) => { if (e.target.closest('[data-x]')) closeModal(); };
   }
 
@@ -1698,9 +1756,9 @@
   }
 
   // --- gambar ---
-  function makeChartEl(id) {
-    const el = document.createElement('div'); el.className = 'chart'; el.dataset.id = id;
-    el.innerHTML = '<canvas></canvas>' + ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((h) => '<i class="h" data-h="' + h + '"></i>').join('');
+  function makeChartEl(id, pic) {
+    const el = document.createElement('div'); el.className = pic ? 'chart pic' : 'chart'; el.dataset.id = id;
+    el.innerHTML = (pic ? '<img alt="" draggable="false">' : '<canvas></canvas>') + ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((h) => '<i class="h" data-h="' + h + '"></i>').join('');
     return { el, cv: el.firstChild, ch: null };
   }
   function drawCharts(v) {
@@ -1710,8 +1768,10 @@
     const dprZ = (window.devicePixelRatio || 1) * zoom;
     list.forEach((ch, idx) => {
       if (!ch || !ch.a) return;
+      const pic = isImg(ch);
+      if (pic && (ch.mode === 'cell' || (ch.mode === 'under' && selChart !== ch.id))) return;
       seen.add(ch.id);
-      let o = chartEls.get(ch.id); if (!o) { o = makeChartEl(ch.id); chartEls.set(ch.id, o); }
+      let o = chartEls.get(ch.id); if (!o) { o = makeChartEl(ch.id, pic); chartEls.set(ch.id, o); }
       const pi = (ch.a.r < v.fr ? 2 : 0) + (ch.a.c < v.fc ? 1 : 0);
       if (o.el.parentNode !== panes[pi]) panes[pi].appendChild(o.el);
       const p = pr[pi];
@@ -1720,6 +1780,7 @@
       const st = o.el.style;
       st.transform = 'translate(' + (x * zoom) + 'px,' + (y * zoom) + 'px)'; st.width = ch.w * zoom + 'px'; st.height = ch.h * zoom + 'px'; st.zIndex = idx + 1;
       o.el.classList.toggle('on', selChart === ch.id);
+      if (pic) { o.el.classList.toggle('under', ch.mode === 'under'); if (o.src !== ch.src) { o.cv.src = ch.src; o.src = ch.src; } return; }
       const visible = x + ch.w > 0 && y + ch.h > 0 && x < p[2] && y < p[3];
       if (visible && (o.ch !== ch || o.gen !== engine.gen || o.w !== ch.w || o.h !== ch.h || o.z !== dprZ)) {
         try { o.hits = CH.render(o.cv, chartData(ch), ch.w, ch.h, dprZ); } catch (e) { console.error(e); o.hits = []; }
@@ -1735,7 +1796,7 @@
   // --- pilih / ubah ---
   function selectChart(id) { if (edit) commitEdit(); selChart = id; chartTip.hidden = true; focusGrid(); requestDraw(); }
   function deselectChart() { if (selChart) { selChart = null; requestDraw(); } }
-  function deleteChart(id) { pushUndo(); S().charts = (S().charts || []).filter((c) => c.id !== id); if (selChart === id) selChart = null; changed(); toast('Grafik dihapus'); }
+  function deleteChart(id) { const was0 = chartById(id); pushUndo(); S().charts = (S().charts || []).filter((c) => c.id !== id); const was = was0; if (selChart === id) selChart = null; changed(); toast(isImg(was) ? 'Gambar dihapus' : 'Grafik dihapus'); }
   function duplicateChart(ch) {
     pushUndo(); const n = JSON.parse(JSON.stringify(ch)); n.id = chartId();
     S().charts.push(n); setAbs(n, absX(ch) + 24, absY(ch) + 24); selChart = n.id; changed();
@@ -1774,8 +1835,10 @@
     if (cp.mode === 'move') setAbs(ch, cp.ax + dx, cp.ay + dy);
     else {
       let x1 = cp.ax; let y1 = cp.ay; let x2 = cp.ax + cp.w; let y2 = cp.ay + cp.h0; const h = cp.h;
-      if (h.includes('w')) x1 = Math.min(x2 - 80, Math.max(0, x1 + dx)); if (h.includes('e')) x2 = Math.max(x1 + 80, x2 + dx);
-      if (h.includes('n')) y1 = Math.min(y2 - 60, Math.max(0, y1 + dy)); if (h.includes('s')) y2 = Math.max(y1 + 60, y2 + dy);
+      const mw = isImg(ch) ? 16 : 80; const mh = isImg(ch) ? 16 : 60;
+      if (h.includes('w')) x1 = Math.min(x2 - mw, Math.max(0, x1 + dx)); if (h.includes('e')) x2 = Math.max(x1 + mw, x2 + dx);
+      if (h.includes('n')) y1 = Math.min(y2 - mh, Math.max(0, y1 + dy)); if (h.includes('s')) y2 = Math.max(y1 + mh, y2 + dy);
+      if (isImg(ch) && h.length === 2) { const ratio = cp.h0 / cp.w; const nh = (x2 - x1) * ratio; if (h.includes('n')) y1 = y2 - nh; else y2 = y1 + nh; if (y1 < 0) { y1 = 0; } }
       ch.w = Math.round(x2 - x1); ch.h = Math.round(y2 - y1); setAbs(ch, x1, y1);
     }
     requestDraw();
@@ -1786,10 +1849,11 @@
     if (p.mode === 'pan') { if (!p.moved) selectChart(p.id); return; }
     if (p.moved) { undoStack.push(p.snap); redoStack.length = 0; dirty = true; scheduleSave(); requestDraw(); }
   }
-  chartLayer.addEventListener('dblclick', (e) => { const el = e.target.closest('.chart'); const ch = el && chartById(el.dataset.id); if (ch) { e.preventDefault(); chartDialog(ch); } });
+  chartLayer.addEventListener('dblclick', (e) => { const el = e.target.closest('.chart'); const ch = el && chartById(el.dataset.id); if (ch) { e.preventDefault(); if (isImg(ch)) imageMenu(ch, e.clientX, e.clientY); else chartDialog(ch); } });
   chartLayer.addEventListener('contextmenu', (e) => {
     const el = e.target.closest('.chart'); const ch = el && chartById(el.dataset.id); if (!ch) return;
     e.preventDefault(); selectChart(ch.id);
+    if (isImg(ch)) { imageMenu(ch, e.clientX, e.clientY); return; }
     openMenu([['Edit grafik…', () => chartDialog(ch), false, 'Enter'], ['Duplikat', () => duplicateChart(ch)], ['Unduh sebagai gambar (PNG)', () => downloadChart(ch)], '-',
       ['Bawa ke depan', () => reorderChart(ch, true)], ['Kirim ke belakang', () => reorderChart(ch, false)], '-', ['Hapus grafik', () => deleteChart(ch.id), false, 'Delete']], e.clientX, e.clientY);
   });
@@ -1897,6 +1961,193 @@
       toast(isNew ? 'Grafik disisipkan. Seret untuk memindah, tarik sudutnya untuk mengubah ukuran.' : 'Grafik diperbarui', isNew ? 4000 : 2000);
     };
     refresh();
+  }
+
+  // ================= gambar sisipan =================
+  // disimpan di sh.charts dengan kind:'img' supaya ikut undo, geser baris/kolom, duplikat sheet, simpan otomatis
+  const isImg = (o) => !!o && o.kind === 'img';
+  const IMG_MODES = { cell: 'Di dalam sel', over: 'Di atas teks', under: 'Di bawah teks' };
+  const UNDER_ALPHA = 0.5;
+  const imgCache = new Map();
+  function imgOf(src) {
+    let im = imgCache.get(src);
+    if (!im) { im = new Image(); im.onload = () => requestDraw(); im.src = src; imgCache.set(src, im); }
+    return im.complete && im.naturalWidth ? im : null;
+  }
+  function fitIn(nw, nh, w, h, pad) {
+    pad = pad || 0; const W = Math.max(1, w - pad * 2); const H = Math.max(1, h - pad * 2);
+    const k = Math.min(W / nw, H / nh); const iw = nw * k; const ih = nh * k;
+    return { x: (w - iw) / 2, y: (h - ih) / 2, w: iw, h: ih };
+  }
+  function cellBox(sh, r, c) {
+    const m = mergeAt(sh, r, c); const r1 = m ? m.r1 : r; const c1 = m ? m.c1 : c; const r2 = m ? m.r2 : r; const c2 = m ? m.c2 : c;
+    return { r1, c1, x: geo.colX[Math.min(c1, geo.nC)], y: geo.rowY[Math.min(r1, geo.nR)], w: geo.colX[Math.min(c2 + 1, geo.nC)] - geo.colX[Math.min(c1, geo.nC)], h: geo.rowY[Math.min(r2 + 1, geo.nR)] - geo.rowY[Math.min(r1, geo.nR)] };
+  }
+  const sheetImgs = (sh) => (sh.charts || []).filter(isImg);
+  /** gambar "di dalam sel" pada sel (r,c), memperhitungkan sel gabungan */
+  function cellImgAt(sh, r, c) {
+    const m = mergeAt(sh, r, c); const r1 = m ? m.r1 : r; const c1 = m ? m.c1 : c;
+    return sheetImgs(sh).find((o) => o.mode === 'cell' && o.a.r === r1 && o.a.c === c1) || null;
+  }
+  /** dipanggil drawRegion: gambar di bawah teks (semi transparan) */
+  function paintUnder(imgs, X, Y, clipRect) {
+    let any = false;
+    for (const o of imgs) {
+      if (o.mode !== 'under') continue; const im = imgOf(o.src); if (!im) continue;
+      if (!any && clipRect) { ctx.save(); ctx.beginPath(); ctx.rect(clipRect.x, clipRect.y, clipRect.w, clipRect.h); ctx.clip(); }
+      any = true; ctx.globalAlpha = UNDER_ALPHA;
+      ctx.drawImage(im, X(Math.min(o.a.c, geo.nC)) + o.a.dx, Y(Math.min(o.a.r, geo.nR)) + o.a.dy, o.w, o.h);
+      ctx.globalAlpha = 1;
+    }
+    if (any && clipRect) ctx.restore();
+    return any;
+  }
+  function paintCellImgs(sh, imgs, g) {
+    for (const o of imgs) {
+      if (o.mode !== 'cell') continue;
+      if (rowHeight(sh, o.a.r) === 0 || colWidth(sh, o.a.c) === 0) continue;
+      const im = imgOf(o.src); if (!im) continue;
+      const b = cellBox(sh, o.a.r, o.a.c); const f = fitIn(im.naturalWidth, im.naturalHeight, b.w, b.h, 2);
+      ctx.drawImage(im, g.ox + b.x + f.x, g.oy + b.y + f.y, f.w, f.h);
+    }
+  }
+
+  // --- sisip ---
+  function insertImage() {
+    if (edit) commitEdit();
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml';
+    inp.onchange = () => { const f = inp.files && inp.files[0]; if (f) addImageFile(f); };
+    inp.click();
+  }
+  const readDataUrl = (blob) => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(blob); });
+  async function loadImageFile(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const im = new Image(); im.src = url; await im.decode();
+      let w = im.naturalWidth || 300; let h = im.naturalHeight || 200;
+      const MAX = 1600; const k = Math.min(1, MAX / Math.max(w, h));
+      if (k === 1 && file.size < 1500000 && /^image\/(png|jpeg)$/.test(file.type)) return { src: await readDataUrl(file), nw: w, nh: h };
+      w = Math.max(1, Math.round(w * k)); h = Math.max(1, Math.round(h * k));
+      const cv = document.createElement('canvas'); cv.width = w; cv.height = h; const c2 = cv.getContext('2d');
+      const jpg = file.type === 'image/jpeg' || file.type === 'image/bmp';
+      if (jpg) { c2.fillStyle = '#fff'; c2.fillRect(0, 0, w, h); }
+      c2.drawImage(im, 0, 0, w, h);
+      return { src: cv.toDataURL(jpg ? 'image/jpeg' : 'image/png', 0.88), nw: w, nh: h };
+    } finally { URL.revokeObjectURL(url); }
+  }
+  async function addImageFile(file, mode) {
+    if (!file || !/^image\//.test(file.type)) return toast('File ini bukan gambar');
+    let d; try { d = await loadImageFile(file); } catch (e) { return toast('Gambar tidak bisa dibaca'); }
+    return addImage(d.src, d.nw, d.nh, mode || 'over', file.name);
+  }
+  function addImage(src, nw, nh, mode, name) {
+    if (edit) commitEdit();
+    pushUndo(); const sh = S(); if (!sh.charts) sh.charts = [];
+    const k = Math.min(1, 360 / nw, 260 / nh);
+    const o = { id: chartId(), kind: 'img', name: name || 'Gambar', src, nw, nh, mode: 'over', w: Math.max(16, Math.round(nw * k)), h: Math.max(16, Math.round(nh * k)) };
+    const ar = mergeAt(sh, sel.ar, sel.ac) ? mergeAt(sh, sel.ar, sel.ac).r1 : sel.ar; const ac = mergeAt(sh, sel.ar, sel.ac) ? mergeAt(sh, sel.ar, sel.ac).c1 : sel.ac;
+    o.a = { r: ar, c: ac, dx: 0, dy: 0 };
+    sh.charts.push(o);
+    if (mode === 'cell') { o.mode = 'cell'; sh.charts = sh.charts.filter((x) => !(isImg(x) && x !== o && x.mode === 'cell' && x.a.r === ar && x.a.c === ac)); selChart = null; }
+    else { o.mode = mode || 'over'; selChart = o.id; }
+    changed(); focusGrid();
+    toast('Gambar disisipkan. Atur posisinya lewat tombol di atas gambar.', 3500);
+    return o;
+  }
+
+  // --- atur ---
+  function setImgMode(o, m) {
+    if (!o || o.mode === m) return;
+    pushUndo(); const sh = S();
+    if (m === 'cell') {
+      // pakai sel di pojok kiri atas gambar
+      const x = absX(o) + Math.min(8, o.w / 2); const y = absY(o) + Math.min(8, o.h / 2);
+      const c = idxAt(geo.colX, geo.nC, x); const r = idxAt(geo.rowY, geo.nR, y);
+      const mm = mergeAt(sh, r, c); const r1 = mm ? mm.r1 : r; const c1 = mm ? mm.c1 : c;
+      o.fw = o.w; o.fh = o.h; o.a = { r: r1, c: c1, dx: 0, dy: 0 }; o.mode = 'cell';
+      sh.charts = sh.charts.filter((x) => !(isImg(x) && x !== o && x.mode === 'cell' && x.a.r === r1 && x.a.c === c1));
+      selChart = null; setActive(r1, c1); selChanged();
+      toast('Gambar sekarang di dalam sel ' + FX.addr(r1, c1) + ' dan ikut ukuran sel');
+    } else {
+      if (o.mode === 'cell') {
+        const im = imgOf(o.src); const nw = (im && im.naturalWidth) || o.nw || 200; const nh = (im && im.naturalHeight) || o.nh || 150;
+        if (o.fw && o.fh) { o.w = o.fw; o.h = o.fh; } else { const k = Math.min(1, 360 / nw, 260 / nh); o.w = Math.round(nw * k); o.h = Math.round(nh * k); }
+      }
+      o.mode = m; selChart = o.id;
+    }
+    changed();
+  }
+  function resetImgSize(o) {
+    const im = imgOf(o.src); const nw = (im && im.naturalWidth) || o.nw; const nh = (im && im.naturalHeight) || o.nh; if (!nw || !nh) return;
+    pushUndo(); const k = Math.min(1, 900 / nw, 700 / nh); o.w = Math.round(nw * k); o.h = Math.round(nh * k); changed();
+  }
+  function downloadImg(o) {
+    fetch(o.src).then((r) => r.blob()).then((b) => download(b, String(o.name || 'gambar').replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]/g, '-') + '.' + ((b.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace('svg+xml', 'svg'))));
+  }
+  function imageMenuItems(o) {
+    const items = ['Posisi gambar'];
+    for (const m of ['cell', 'over', 'under']) items.push([(o.mode === m ? '✓  ' : '     ') + IMG_MODES[m], () => setImgMode(o, m)]);
+    items.push('-');
+    if (o.mode !== 'cell') items.push(['Ukuran asli', () => resetImgSize(o)], ['Duplikat', () => duplicateChart(o)], ['Bawa ke depan', () => reorderChart(o, true)], ['Kirim ke belakang', () => reorderChart(o, false)]);
+    items.push(['Unduh gambar', () => downloadImg(o)], '-', ['Hapus gambar', () => deleteChart(o.id), false, 'Delete']);
+    return items;
+  }
+  function imageMenu(o, x, y) { openMenu(imageMenuItems(o), x, y); }
+
+  // --- bilah kecil di atas gambar terpilih / sel bergambar ---
+  const imgBar = document.createElement('div'); imgBar.className = 'img-bar'; imgBar.hidden = true;
+  imgBar.innerHTML = '<span class="ib-l">Posisi:</span>' + ['cell', 'over', 'under'].map((m) => '<button data-m="' + m + '">' + IMG_MODES[m] + '</button>').join('') +
+    '<button data-m="more" title="Pilihan lain" class="ib-more">⋯</button>';
+  gridWrap.appendChild(imgBar);
+  imgBar.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); });
+  imgBar.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-m]'); if (!b) return;
+    const o = imgBarTarget(); if (!o) return;
+    if (b.dataset.m === 'more') { const r = b.getBoundingClientRect(); imageMenu(o, r.left, r.bottom + 4); return; }
+    setImgMode(o, b.dataset.m);
+  });
+  function imgBarTarget() {
+    if (selChart) { const o = chartById(selChart); return isImg(o) ? o : null; }
+    if (edit || !geo) return null;
+    return cellImgAt(S(), sel.ar, sel.ac);
+  }
+  function positionImgBar(v) {
+    const o = imgBarTarget();
+    if (!o) { imgBar.hidden = true; return; }
+    let rect;
+    if (o.mode === 'cell') {
+      const b = cellBox(S(), o.a.r, o.a.c);
+      const x = (b.c1 < v.fc ? geo.hw + geo.colX[b.c1] : geo.hw + b.x - v.sx); const y = (b.r1 < v.fr ? HH + geo.rowY[b.r1] : HH + b.y - v.sy);
+      rect = { x: x * zoom, y: y * zoom, w: b.w * zoom, h: b.h * zoom };
+    } else {
+      const el = chartEls.get(o.id); if (!el || !el.el.isConnected) { imgBar.hidden = true; return; }
+      const wr = gridWrap.getBoundingClientRect(); const r = el.el.getBoundingClientRect();
+      rect = { x: r.left - wr.left, y: r.top - wr.top, w: r.width, h: r.height };
+    }
+    imgBar.querySelectorAll('button[data-m]').forEach((b) => b.classList.toggle('on', b.dataset.m === o.mode));
+    imgBar.hidden = false;
+    const bw = imgBar.offsetWidth; const bh = imgBar.offsetHeight; const W = gridWrap.clientWidth; const H = gridWrap.clientHeight;
+    let top = rect.y - bh - 6; if (top < HH * zoom + 2) top = rect.y + rect.h + 6;
+    if (top + bh > H - 4) top = Math.max(HH * zoom + 2, rect.y + 6);
+    const left = Math.max(4, Math.min(W - bw - 4, rect.x));
+    if (rect.x + rect.w < 0 || rect.y + rect.h < HH * zoom || rect.x > W || rect.y > H) { imgBar.hidden = true; return; }
+    imgBar.style.left = left + 'px'; imgBar.style.top = top + 'px';
+  }
+
+  /** item menu klik kanan sel: gambar di sel ini / gambar di bawah teks yang menutupi sel ini */
+  function imageItemsAtCell(r, c) {
+    const sh = S(); const out = [];
+    const ci = cellImgAt(sh, r, c);
+    if (ci) out.push(...imageMenuItems(ci), '-');
+    const cx = geo.colX[Math.min(c, geo.nC)]; const cy = geo.rowY[Math.min(r, geo.nR)]; const cw = colWidth(sh, c); const chh = rowHeight(sh, r);
+    const under = sheetImgs(sh).filter((o) => o.mode === 'under' && absX(o) < cx + cw && absX(o) + o.w > cx && absY(o) < cy + chh && absY(o) + o.h > cy);
+    if (under.length) { const o = under[under.length - 1]; out.push(['Pilih gambar di bawah teks', () => selectChart(o.id)], '-'); }
+    return out;
+  }
+  function removeCellImgs(sh, g) {
+    const before = (sh.charts || []).length;
+    sh.charts = (sh.charts || []).filter((o) => !(isImg(o) && o.mode === 'cell' && o.a.r >= g.r1 && o.a.r <= g.r2 && o.a.c >= g.c1 && o.a.c <= g.c2));
+    return sh.charts.length !== before;
   }
 
   // ================= mouse / sentuh =================
@@ -2059,12 +2310,13 @@
     else if (h.zone === 'cell' && !inside) setActive(h.r, h.c, true);
     selChanged();
     const ng = selRange();
+    const imgItems = h.zone === 'cell' ? imageItemsAtCell(h.r, h.c) : [];
     const common = [['Potong', () => menuCopy(true), false, 'Ctrl+X'], ['Salin', () => menuCopy(false), false, 'Ctrl+C'], ['Tempel', () => menuPaste(false), false, 'Ctrl+V'], ['Tempel nilai saja', () => menuPaste(true), !clip], '-'];
     let items;
     if (isFullCols(ng)) items = [...common, ['Sisipkan kolom di kiri', () => insertCols(false)], ['Sisipkan kolom di kanan', () => insertCols(true)], ['Hapus kolom', deleteCols], ['Kosongkan kolom', () => clearRange('contents')], '-', ['Lebar kolom…', () => sizeDialog('c')], ['Sesuaikan lebar otomatis', autoFitSelCols], ['Sembunyikan kolom', () => hideRowsCols('c', true)], ['Tampilkan kolom tersembunyi', () => hideRowsCols('c', false)], '-', ['Urutkan A→Z', () => sortCmd(true)], ['Urutkan Z→A', () => sortCmd(false)]];
     else if (isFullRows(ng)) items = [...common, ['Sisipkan baris di atas', () => insertRows(false)], ['Sisipkan baris di bawah', () => insertRows(true)], ['Hapus baris', deleteRows], ['Kosongkan baris', () => clearRange('contents')], '-', ['Tinggi baris…', () => sizeDialog('r')], ['Sembunyikan baris', () => hideRowsCols('r', true)], ['Tampilkan baris tersembunyi', () => hideRowsCols('r', false)]];
     else items = [...common, ['Sisipkan baris di atas', () => insertRows(false)], ['Sisipkan kolom di kiri', () => insertCols(false)], ['Hapus baris', deleteRows], ['Hapus kolom', deleteCols], '-', ['Hapus isi', () => clearRange('contents'), false, 'Delete'], ['Hapus format', () => clearRange('format')], '-', ['Urutkan A→Z', () => sortCmd(true)], ['Urutkan Z→A', () => sortCmd(false)], [S().filter ? 'Matikan filter' : 'Pasang filter', toggleFilter], ['Gabung / lepas sel', toggleMerge], ['Format angka kustom…', customFmtDialog]];
-    openMenu(items, e.clientX, e.clientY);
+    openMenu([...imgItems, ...items], e.clientX, e.clientY);
   });
   scroller.addEventListener('scroll', () => {
     requestDraw();
@@ -2141,7 +2393,7 @@
       else {
         if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); deleteChart(ch.id); return; }
         if (k === 'Escape') { e.preventDefault(); deselectChart(); return; }
-        if (k === 'Enter') { e.preventDefault(); chartDialog(ch); return; }
+        if (k === 'Enter') { e.preventDefault(); if (isImg(ch)) { const o = chartEls.get(ch.id); const r = o ? o.el.getBoundingClientRect() : { left: 100, bottom: 100 }; imageMenu(ch, r.left, r.bottom + 4); } else chartDialog(ch); return; }
         if (nav && !ctrl) { e.preventDefault(); pushUndo(); const st = e.shiftKey ? 10 : 1; setAbs(ch, absX(ch) + nav[1] * st, absY(ch) + nav[0] * st); dirty = true; scheduleSave(); requestDraw(); return; }
       }
     }
@@ -2289,7 +2541,7 @@
     docs.sort((a, b) => b.updated - a.updated);
     const fmtD = (t) => new Date(t).toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
     modal('<h2>Dokumen tersimpan</h2><p style="color:#667085;font-size:13px">Tersimpan otomatis di browser perangkat ini. Untuk cadangan atau berbagi, simpan sebagai .xlsx.</p><ul class="doclist">' +
-      docs.map((d) => '<li class="' + (d.id === docId ? 'cur' : '') + '" data-id="' + esc(d.id) + '"><div class="nm" data-a="open"><b>' + esc(d.name) + (d.id === docId ? ' (terbuka)' : '') + '</b><small>' + fmtD(d.updated) + ' · ' + d.data.sheets.length + ' sheet</small></div><button data-a="del" title="Hapus">🗑</button></li>').join('') +
+      docs.map((d) => '<li class="' + (d.id === docId ? 'cur' : '') + '" data-id="' + esc(d.id) + '"><div class="nm" data-a="open"><b><span data-noi18n>' + esc(d.name) + '</span>' + (d.id === docId ? ' (terbuka)' : '') + '</b><small>' + fmtD(d.updated) + ' · ' + d.data.sheets.length + ' sheet</small></div><button data-a="del" title="Hapus">🗑</button></li>').join('') +
       '</ul><div class="row"><button class="btn" data-x="close">Tutup</button><button class="btn primary" data-x="new">+ Buku kerja baru</button></div>');
     $('modal').onclick = async (e) => {
       const x = e.target.closest('[data-x]');
@@ -2330,7 +2582,7 @@
       if (/\.(xlsx|xlsm)$/i.test(file.name) || file.type.includes('spreadsheetml')) {
         const res = await XL.readXlsx(await file.arrayBuffer(), (st) => internIn(nwb, idx, st));
         nwb.sheets = res.sheets.map(normSheet); nwb.active = res.active;
-        nwb.sheets.forEach((s) => { s.charts = (s.charts || []).map((c) => ({ legend: 'auto', ...c, id: chartId() })); });
+        nwb.sheets.forEach((s) => { s.charts = (s.charts || []).map((c) => (c.kind === 'img' ? { ...c, id: chartId() } : { legend: 'auto', ...c, id: chartId() })); });
         lost = res.sheets.reduce((a, s) => a + (s.lost || 0), 0);
       } else if (/\.xls$/i.test(file.name)) {
         throw new Error('File .xls (Excel lama) belum bisa dibuka. Di Excel, pilih Simpan Sebagai → .xlsx dulu.');
@@ -2345,8 +2597,9 @@
       // sesuaikan lebar kolom untuk CSV
       if (!/\.(xlsx|xlsm)$/i.test(file.name)) { const b = engine.bounds(0); for (let c = 0; c <= Math.min(b.c, 60); c++) autoFitCol(c); buildGeo(); requestDraw(); }
       const cellsN = wb.sheets.reduce((a, s) => a + s.cells.size, 0);
-      const chN = wb.sheets.reduce((a, s) => a + (s.charts || []).length, 0);
-      toast('Terbuka: ' + file.name + ' (' + wb.sheets.length + ' sheet, ' + cellsN.toLocaleString('id-ID') + ' sel' + (chN ? ', ' + chN + ' grafik' : '') + ')' + (lost ? '. Perhatian: ' + lost + ' gambar/bentuk di file ini tidak didukung dan tidak ikut tersimpan.' : ''), lost ? 9000 : 3000);
+      const chN = wb.sheets.reduce((a, s) => a + (s.charts || []).filter((c) => !isImg(c)).length, 0);
+      const imN = wb.sheets.reduce((a, s) => a + sheetImgs(s).length, 0);
+      toast('Terbuka: ' + file.name + ' (' + wb.sheets.length + ' sheet, ' + cellsN.toLocaleString('id-ID') + ' sel' + (chN ? ', ' + chN + ' grafik' : '') + (imN ? ', ' + imN + ' gambar' : '') + ')' + (lost ? '. Perhatian: ' + lost + ' bentuk/objek di file ini tidak didukung dan tidak ikut tersimpan.' : ''), lost ? 9000 : 3000);
     } catch (e) {
       console.error(e); toast('Gagal membuka: ' + (e.message || e), 6000);
     }
@@ -2413,13 +2666,27 @@
         css.push('text-align:' + (st.al || fm.al || 'left')); if (st.fs) css.push('font-size:' + st.fs + 'pt'); if (st.wrap) css.push('white-space:pre-wrap');
         if (st.va) css.push('vertical-align:' + st.va);
         if (st.bd) for (const [k, side] of [['t', 'top'], ['b', 'bottom'], ['l', 'left'], ['r', 'right']]) if (st.bd[k]) css.push('border-' + side + ':' + (st.bd[k] === 2 ? 2 : 1) + 'px solid #000');
-        html += '<td' + span + ' style="' + css.join(';') + '">' + esc(fm.t) + '</td>';
+        const pci = cellImgAt(sh, r, c); const pimg = pci && (!m || (m.r1 === r && m.c1 === c)) ? '<img class="ci" src="' + pci.src + '">' : '';
+        if (pimg) css.push('position:relative');
+        html += '<td' + span + ' style="' + css.join(';') + '">' + pimg + esc(fm.t) + '</td>';
       }
       html += '</tr>';
     }
     html += '</table>';
-    for (const ch of sh.charts || []) { try { html += '<div class="pc"><img src="' + chartCanvas(ch, 2).toDataURL('image/png') + '" style="width:' + ch.w + 'px;height:' + ch.h + 'px"></div>'; } catch (er) { /* abaikan */ } }
-    const doc = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(wb.name + ' - ' + sh.name) + '</title><style>@page{margin:12mm} body{font-family:Calibri,"Segoe UI",Arial,sans-serif;font-size:11pt;margin:0} table{border-collapse:collapse;table-layout:fixed} .pc{page-break-inside:avoid;margin-top:14px} td{padding:1px 4px;white-space:nowrap;overflow:hidden;vertical-align:bottom;border:0.5px solid #e3e6ea}</style></head><body>' + html + '</body></html>';
+    // gambar & grafik melayang, diletakkan relatif terhadap area yang dicetak
+    const px0 = (c) => { let x = 0; if (c >= e.c1) for (let k = e.c1; k < c; k++) x += colWidth(sh, k); else for (let k = c; k < e.c1; k++) x -= colWidth(sh, k); return x; };
+    const py0 = (r) => { let y = 0; if (r >= e.r1) for (let k = e.r1; k < r; k++) y += rowHeight(sh, k); else for (let k = r; k < e.r1; k++) y -= rowHeight(sh, k); return y; };
+    let objs = '';
+    for (const ch of sh.charts || []) {
+      if (!ch || !ch.a || (isImg(ch) && ch.mode === 'cell')) continue;
+      const x = px0(ch.a.c) + ch.a.dx; const y = py0(ch.a.r) + ch.a.dy;
+      try {
+        const src = isImg(ch) ? ch.src : chartCanvas(ch, 2).toDataURL('image/png');
+        objs += '<img class="po' + (isImg(ch) && ch.mode === 'under' ? ' pu' : '') + '" src="' + src + '" style="left:' + x + 'px;top:' + y + 'px;width:' + ch.w + 'px;height:' + ch.h + 'px">';
+      } catch (er) { /* abaikan */ }
+    }
+    html = '<div class="pw">' + html + objs + '</div>';
+    const doc = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(wb.name + ' - ' + sh.name) + '</title><style>@page{margin:12mm} body{font-family:Calibri,"Segoe UI",Arial,sans-serif;font-size:11pt;margin:0} table{border-collapse:collapse;table-layout:fixed} .pw{position:relative;display:inline-block} .po{position:absolute;z-index:2} .pu{z-index:0;opacity:.5} table{position:relative;z-index:1} img.ci{position:absolute;inset:2px;width:calc(100% - 4px);height:calc(100% - 4px);object-fit:contain} td{padding:1px 4px;white-space:nowrap;overflow:hidden;vertical-align:bottom;border:0.5px solid #e3e6ea}</style></head><body>' + html + '</body></html>';
     let fr = $('printFrame');
     if (!fr) { fr = document.createElement('iframe'); fr.id = 'printFrame'; fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'; document.body.appendChild(fr); }
     fr.srcdoc = doc;
@@ -2439,6 +2706,7 @@
     if (dropEl) { dropEl.remove(); dropEl = null; }
     const f = e.dataTransfer.files && e.dataTransfer.files[0]; if (!f) return; e.preventDefault();
     let h = null; try { const it = e.dataTransfer.items[0]; if (it && it.getAsFileSystemHandle) h = await it.getAsFileSystemHandle(); } catch (er) { /* abaikan */ }
+    if (/^image\//.test(f.type)) { addImageFile(f); return; }
     openFile(f, h && h.kind === 'file' ? h : null);
   });
 
@@ -2484,7 +2752,7 @@
     text: (ref) => { const t = FX.tokenize(ref)[0]; const s = t.sheet ? engine.api.findSheet(t.sheet) : si; return SF.formatValue(engine.value(s, t.r1, t.c1), styleOf(getCell(wb.sheets[s], t.r1, t.c1)).nf).t; },
     box: (ref) => { const t = FX.tokenize(ref)[0]; const v = vp(); const g = gridWrap.getBoundingClientRect(); const rc = cellRect(t.r1, t.c1, v); return { x: g.left + rc.x * zoom, y: g.top + rc.y * zoom, w: rc.w * zoom, h: rc.h * zoom, vw: innerWidth }; },
     select: (ref) => { const t = FX.tokenize(ref)[0]; setActive(t.r1, t.c1); sel.er = t.r2; sel.ec = t.c2; selChanged(); },
-    chartDialog, selectChart, chartData, get selChart() { return selChart; }, buildXlsx, openFile, undo, redo, sortCmd, toggleFilter, insertRows, deleteRows, insertCols, deleteCols, doFill, toggleMerge, copySel, pasteInternal, pasteText, applyFilter, autoSum, loadDemo, setFreeze, switchSheet, addSheet, renameSheet, get edit() { return edit; }, get clip() { return clip; }, startEdit, commitEdit, editKey: (k) => editKey(k, editor),
+    chartDialog, selectChart, chartData, addImage, setImgMode, imageItemsAtCell, cellImgAt: (r, c) => cellImgAt(S(), r, c), get selChart() { return selChart; }, buildXlsx, openFile, undo, redo, sortCmd, toggleFilter, insertRows, deleteRows, insertCols, deleteCols, doFill, toggleMerge, copySel, pasteInternal, pasteText, applyFilter, autoSum, loadDemo, setFreeze, switchSheet, addSheet, renameSheet, get edit() { return edit; }, get clip() { return clip; }, startEdit, commitEdit, editKey: (k) => editKey(k, editor),
   };
   init();
 })();

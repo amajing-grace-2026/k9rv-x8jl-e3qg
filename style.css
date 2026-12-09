@@ -53,6 +53,14 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .color-btn svg { width: 15px; height: 15px; }
 .color-btn .bar { display: block; width: 18px; height: 4px; border-radius: 2px; background: #000; }
 #barBg { background: #ffe066; }
+.split, .combo { display: inline-flex; align-items: center; flex: none; border-radius: 6px; }
+.split:hover, .combo:hover { background: #e4e9ed; }
+.toolbar .split .color-btn { border-radius: 6px 0 0 6px; min-width: 28px; padding: 0 4px; }
+.toolbar button.dd { min-width: 16px; width: 16px; padding: 0; border-radius: 0 6px 6px 0; }
+.toolbar button.dd svg { width: 14px; height: 14px; }
+.combo input { width: 38px; height: 26px; border: 1px solid #c9d0d6; border-right: 0; border-radius: 6px 0 0 6px; background: #fff; font-size: 13px; text-align: center; padding: 0 2px; }
+.combo input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.combo button.dd { height: 26px; border: 1px solid #c9d0d6 !important; background: #fff !important; }
 
 /* bilah rumus */
 .fbar { display: flex; align-items: stretch; gap: 0; margin: 0 10px 4px; border: 1px solid var(--line); border-radius: 8px; background: #fff; flex: none; }
@@ -207,3 +215,15 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .ch-row input { flex: 1; min-width: 0; }
 .ch-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .ch-note { font-size: 12.5px; color: #b45309; min-height: 1em; }
+/* gambar sisipan */
+.chart.pic { background: transparent; border: 0; box-shadow: none; }
+.chart.pic img { display: block; width: 100%; height: 100%; pointer-events: none; user-select: none; -webkit-user-drag: none; }
+.chart.pic.on { outline: 2px solid var(--accent); }
+.chart.pic.under { outline: 2px dashed var(--accent); }
+.chart.pic.under img { opacity: 0; }
+.img-bar { position: absolute; z-index: 6; display: flex; align-items: center; gap: 2px; padding: 3px; background: #fff; border: 1px solid #d0d5dd; border-radius: 8px; box-shadow: 0 4px 14px rgba(0, 0, 0, .14); font-size: 12.5px; white-space: nowrap; }
+.img-bar .ib-l { color: #667085; padding: 0 4px 0 6px; }
+.img-bar button { border: 0; background: none; padding: 5px 8px; border-radius: 6px; font-size: 12.5px; color: #344054; }
+.img-bar button:hover { background: #eef2f5; }
+.img-bar button.on { background: #cfe9e5; color: var(--accent); font-weight: 600; }
+.img-bar .ib-more { font-weight: 700; }

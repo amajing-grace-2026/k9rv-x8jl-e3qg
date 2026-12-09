@@ -344,7 +344,9 @@
       for (const an of kids(root)) {
         if (!/Anchor$/.test(an.localName)) continue;
         const gf = all(an, 'graphicFrame')[0]; const chEl = gf && all(gf, 'chart').find((e) => e.namespaceURI && /chart$/.test(e.namespaceURI));
-        if (!chEl) { if (kids(an).some((k) => /^(pic|sp|grpSp|cxnSp|graphicFrame)$/.test(k.localName))) sh.lost = (sh.lost || 0) + 1; continue; }
+        const picEl = !chEl && kid(an, 'pic');
+        if (picEl) { try { const im = await readPic(z, an, picEl, drels, sh); if (im) (sh.charts || (sh.charts = [])).push(im); else sh.lost = (sh.lost || 0) + 1; } catch (e) { sh.lost = (sh.lost || 0) + 1; } continue; }
+        if (!chEl) { if (kids(an).some((k) => /^(sp|grpSp|cxnSp|graphicFrame)$/.test(k.localName))) sh.lost = (sh.lost || 0) + 1; continue; }
         const rid = chEl.getAttributeNS(R_NS, 'id') || chEl.getAttribute('r:id'); const crel = drels[rid];
         if (!crel) continue;
         const cx = await z.text(crel.target); if (!cx) continue;
@@ -365,6 +367,36 @@
         (sh.charts || (sh.charts = [])).push(ch);
       }
     }
+  }
+  const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp', webp: 'image/webp', svg: 'image/svg+xml' };
+  function b64(bytes) { let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); }
+  function anchorBox(an, sh) {
+    const pt = (el) => ({ c: +(all(el, 'col')[0] || {}).textContent || 0, dx: Math.round(+((all(el, 'colOff')[0] || {}).textContent || 0) / EMU), r: +(all(el, 'row')[0] || {}).textContent || 0, dy: Math.round(+((all(el, 'rowOff')[0] || {}).textContent || 0) / EMU) });
+    const ext = kid(an, 'ext') || all(an, 'ext').find((e) => e.parentNode && e.parentNode.localName === 'xfrm');
+    let a; let w = 200; let h = 150;
+    if (an.localName === 'absoluteAnchor') {
+      const pos = kid(an, 'pos'); const x = Math.round(+attr(pos, 'x') / EMU); const y = Math.round(+attr(pos, 'y') / EMU);
+      const cc = pxToCell(sh, x, 'c'); const rr = pxToCell(sh, y, 'r'); a = { c: cc.i, dx: cc.off, r: rr.i, dy: rr.off };
+    } else a = pt(kid(an, 'from'));
+    if (an.localName === 'twoCellAnchor') {
+      const t = pt(kid(an, 'to'));
+      w = t.dx - a.dx; for (let c = a.c; c < t.c; c++) w += colPx(sh, c);
+      h = t.dy - a.dy; for (let r = a.r; r < t.r; r++) h += rowPx(sh, r);
+    } else if (ext && attr(ext, 'cx')) { w = Math.round(+attr(ext, 'cx') / EMU); h = Math.round(+attr(ext, 'cy') / EMU); }
+    return { a, w: Math.round(w), h: Math.round(h) };
+  }
+  async function readPic(z, an, pic, drels, sh) {
+    const blip = all(pic, 'blip')[0]; if (!blip) return null;
+    const rid = blip.getAttributeNS(R_NS, 'embed') || blip.getAttribute('r:embed'); const rel = drels[rid]; if (!rel) return null;
+    const bytes = await z.bytes(rel.target); if (!bytes) return null;
+    const ext = (rel.target.split('.').pop() || '').toLowerCase(); const mime = MIME[ext]; if (!mime) return null;
+    const nv = all(pic, 'cNvPr')[0]; const descr = nv ? nv.getAttribute('descr') || '' : ''; const name = nv ? nv.getAttribute('name') || 'Gambar' : 'Gambar';
+    const mode = /^amj:cell/.test(descr) ? 'cell' : /^amj:under/.test(descr) ? 'under' : 'over';
+    const b = anchorBox(an, sh);
+    const o = { kind: 'img', name, src: 'data:' + mime + ';base64,' + b64(bytes), mode, a: b.a, w: Math.max(8, b.w), h: Math.max(8, b.h) };
+    const m = /amj:\w+;(\d+)x(\d+)/.exec(descr); if (m) { o.fw = +m[1]; o.fh = +m[2]; }
+    if (mode === 'cell') o.a = { r: b.a.r, c: b.a.c, dx: 0, dy: 0 };
+    return o;
   }
   function fillColor(spPr, theme) {
     if (!spPr) return null;
@@ -440,7 +472,7 @@
    */
   async function writeXlsx(wb, valueOf, opt) {
     opt = opt || {};
-    const drawings = []; let chartNo = 0;
+    const drawings = []; let chartNo = 0; let mediaNo = 0; const mediaExt = new Set();
     const styles = wb.styles;
     const fonts = ['<font><sz val="11"/><name val="Calibri"/><family val="2"/></font>']; const fontIdx = new Map([[fonts[0], 0]]);
     const fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>']; const fillIdx = new Map();
@@ -543,23 +575,30 @@
       if (sh.merges && sh.merges.length) out += '<mergeCells count="' + sh.merges.length + '">' + sh.merges.map((m) => '<mergeCell ref="' + FX.rangeAddr(m.r1, m.c1, m.r2, m.c2) + '"/>').join('') + '</mergeCells>';
       out += '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>';
       const chs = (sh.charts || []).filter((ch) => ch && ch.a);
-      if (chs.length && opt.chartData) {
+      if (chs.length) {
         const dn = drawings.length + 1; const items = [];
-        chs.forEach((ch) => { chartNo++; items.push({ no: chartNo, xml: chartXml(ch, opt.chartData(si, ch)), anchor: anchorXml(sh, ch, items.length + 1, chartNo) }); });
-        drawings.push({ si, dn, items });
-        out += '<drawing r:id="rId1"/>';
+        chs.forEach((ch) => {
+          if (ch.kind === 'img') {
+            const m = /^data:image\/([a-z+]+);base64,(.*)$/i.exec(ch.src || ''); if (!m) return;
+            let ext = m[1].toLowerCase().replace('jpeg', 'jpg').replace('svg+xml', 'svg'); if (!/^(png|jpg|gif|bmp)$/.test(ext)) return;
+            const bin = atob(m[2]); const bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            mediaNo++; mediaExt.add(ext);
+            items.push({ pic: true, media: 'image' + mediaNo + '.' + ext, bytes, anchor: picAnchorXml(sh, ch, items.length + 1, mediaNo) });
+          } else if (opt.chartData) { chartNo++; items.push({ no: chartNo, xml: chartXml(ch, opt.chartData(si, ch)), anchor: anchorXml(sh, ch, items.length + 1, chartNo) }); }
+        });
+        if (items.length) { drawings.push({ si, dn, items }); out += '<drawing r:id="rId1"/>'; }
       }
       out += '</worksheet>';
       sheetXml.push(out);
     });
 
     const n = wb.sheets.length;
-    const ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
+    const ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' + [...mediaExt].map((e) => '<Default Extension="' + e + '" ContentType="' + ({ png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp' })[e] + '"/>').join('') +
       '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
       wb.sheets.map((_, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') +
       '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
       '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>' +
-      drawings.map((d) => '<Override PartName="/xl/drawings/drawing' + d.dn + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' + d.items.map((it) => '<Override PartName="/xl/charts/chart' + it.no + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>').join('')).join('') +
+      drawings.map((d) => '<Override PartName="/xl/drawings/drawing' + d.dn + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' + d.items.filter((it) => !it.pic).map((it) => '<Override PartName="/xl/charts/chart' + it.no + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>').join('')).join('') +
       '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>';
     files.push(['[Content_Types].xml', ct]);
     files.push(['_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>']);
@@ -578,8 +617,8 @@
     for (const d of drawings) {
       files.push(['xl/worksheets/_rels/sheet' + (d.si + 1) + '.xml.rels', RELS + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing' + d.dn + '.xml"/></Relationships>']);
       files.push(['xl/drawings/drawing' + d.dn + '.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' + d.items.map((it) => it.anchor).join('') + '</xdr:wsDr>']);
-      files.push(['xl/drawings/_rels/drawing' + d.dn + '.xml.rels', RELS + d.items.map((it, j) => '<Relationship Id="rId' + (j + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart' + it.no + '.xml"/>').join('') + '</Relationships>']);
-      for (const it of d.items) files.push(['xl/charts/chart' + it.no + '.xml', it.xml]);
+      files.push(['xl/drawings/_rels/drawing' + d.dn + '.xml.rels', RELS + d.items.map((it, j) => (it.pic ? '<Relationship Id="rId' + (j + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/' + it.media + '"/>' : '<Relationship Id="rId' + (j + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart' + it.no + '.xml"/>')).join('') + '</Relationships>']);
+      for (const it of d.items) files.push(it.pic ? ['xl/media/' + it.media, it.bytes] : ['xl/charts/chart' + it.no + '.xml', it.xml]);
     }
     const stylesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
       (numFmts.length ? '<numFmts count="' + numFmts.length + '">' + numFmts.map((f, i) => '<numFmt numFmtId="' + (164 + i) + '" formatCode="' + esc(f) + '"/>').join('') + '</numFmts>' : '') +
@@ -596,6 +635,30 @@
   }
 
   // ================= GRAFIK: tulis =================
+  function picAnchorXml(sh, o, id, no) {
+    let a = o.a; let w = o.w; let h = o.h; let editAs = 'oneCell';
+    if (o.mode === 'cell') {
+      // muat di sel (atau sel gabungan), ikuti sisi terbesar
+      const mg = (sh.merges || []).find((m) => m.r1 === a.r && m.c1 === a.c);
+      let cw = 0; for (let c = a.c; c <= (mg ? mg.c2 : a.c); c++) cw += colPx(sh, c);
+      let rh = 0; for (let r = a.r; r <= (mg ? mg.r2 : a.r); r++) rh += rowPx(sh, r);
+      const nw = o.nw || o.w || 1; const nh = o.nh || o.h || 1; const k = Math.min(Math.max(1, cw - 4) / nw, Math.max(1, rh - 4) / nh);
+      w = Math.max(1, Math.round(nw * k)); h = Math.max(1, Math.round(nh * k));
+      a = { r: a.r, c: a.c, dx: Math.round((cw - w) / 2), dy: Math.round((rh - h) / 2) }; editAs = 'twoCell';
+    }
+    const ft = fromTo(sh, a, w, h);
+    const descr = o.mode === 'cell' ? 'amj:cell' + (o.fw ? ';' + o.fw + 'x' + o.fh : '') : o.mode === 'under' ? 'amj:under' : '';
+    return '<xdr:twoCellAnchor editAs="' + editAs + '">' + ft +
+      '<xdr:pic><xdr:nvPicPr><xdr:cNvPr id="' + (id + 1) + '" name="' + esc(String(o.name || 'Gambar ' + no).slice(0, 60)) + '"' + (descr ? ' descr="' + descr + '"' : '') + '/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>' +
+      '<xdr:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rId' + id + '">' + (o.mode === 'under' ? '<a:alphaModFix amt="50000"/>' : '') + '</a:blip><a:stretch><a:fillRect/></a:stretch></xdr:blipFill>' +
+      '<xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="' + Math.round(w * EMU) + '" cy="' + Math.round(h * EMU) + '"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:twoCellAnchor>';
+  }
+  function fromTo(sh, a, w, h) {
+    let x = a.dx + w; let c = a.c; while (c < 16000 && x >= colPx(sh, c) && colPx(sh, c) > 0) { x -= colPx(sh, c); c++; }
+    let y = a.dy + h; let r = a.r; while (r < 1048000 && y >= rowPx(sh, r) && rowPx(sh, r) > 0) { y -= rowPx(sh, r); r++; }
+    const pt = (tag, cc, dx, rr, dy) => '<xdr:' + tag + '><xdr:col>' + cc + '</xdr:col><xdr:colOff>' + Math.round(dx * EMU) + '</xdr:colOff><xdr:row>' + rr + '</xdr:row><xdr:rowOff>' + Math.round(dy * EMU) + '</xdr:rowOff></xdr:' + tag + '>';
+    return pt('from', a.c, a.dx, a.r, a.dy) + pt('to', c, x, r, y);
+  }
   function anchorXml(sh, ch, id, no) {
     const a = ch.a; let x = a.dx + ch.w; let c = a.c; while (c < 16000 && x >= colPx(sh, c) && colPx(sh, c) > 0) { x -= colPx(sh, c); c++; }
     let y = a.dy + ch.h; let r = a.r; while (r < 1048000 && y >= rowPx(sh, r) && rowPx(sh, r) > 0) { y -= rowPx(sh, r); r++; }

@@ -2,6 +2,7 @@
 (function (G) {
   'use strict';
   const SF = G.SheetFormat;
+  const EN = () => !!(G.I18N && G.I18N.lang === 'en');
 
   const PALETTE = ['#0f766e', '#f59e0b', '#3b82f6', '#e11d48', '#8b5cf6', '#65a30d', '#0891b2', '#db2777', '#78716c', '#ea580c', '#4f46e5', '#ca8a04'];
   const FONT = '"Segoe UI", Calibri, Roboto, Arial, sans-serif';
@@ -33,7 +34,7 @@
     if (SF.isDateCode(nf)) return SF.formatValue(v, nf).t;
     const pre = /Rp/.test(nf) ? 'Rp ' : /\$/.test(nf) ? '$' : '';
     const a = Math.abs(v); const sg = v < 0 ? '-' : '';
-    const U = [[1e12, ' T'], [1e9, ' M'], [1e6, ' jt'], [1e4, ' rb']];
+    const U = EN() ? [[1e12, ' T'], [1e9, ' B'], [1e6, ' M'], [1e4, ' K']] : [[1e12, ' T'], [1e9, ' M'], [1e6, ' jt'], [1e4, ' rb']];
     for (const [b, u] of U) if (a >= b) { const n = a / b; return sg + pre + trimNum(n, n < 10 ? 2 : 1) + u; }
     if (a >= 1000) return sg + pre + SF.formatValue(a, '#,##0').t;
     return sg + pre + trimNum(a, a < 1 && a > 0 ? 3 : 2);
@@ -95,14 +96,14 @@
     const hasNum = series.some((s) => s.vals.some((v) => typeof v === 'number' && isFinite(v)));
     if (!series.length || !n || !hasNum) {
       ctx.font = fs(13) + 'px ' + FONT; ctx.fillStyle = '#8a94a3'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText('Tidak ada angka di data grafik ini', W / 2, (top + bottom) / 2);
+      ctx.fillText(EN() ? 'No numbers in this chart data' : 'Tidak ada angka di data grafik ini', W / 2, (top + bottom) / 2);
       return hits;
     }
     const cat = (i) => (d.cats && d.cats[i] != null && d.cats[i] !== '' ? String(d.cats[i]) : String(i + 1));
 
     // legenda
     let legPos = d.legend || "auto"; if (legPos === "auto") legPos = pie || series.length > 1 ? "b" : "none";
-    const legItems = legPos === 'none' ? [] : pie ? Array.from({ length: n }, (_, i) => [cat(i), (d.ptColors && d.ptColors[i]) || PALETTE[i % PALETTE.length]]) : series.map((s, i) => [s.name || 'Seri ' + (i + 1), colorOf(d, i)]);
+    const legItems = legPos === 'none' ? [] : pie ? Array.from({ length: n }, (_, i) => [cat(i), (d.ptColors && d.ptColors[i]) || PALETTE[i % PALETTE.length]]) : series.map((s, i) => [s.name || (EN() ? 'Series ' : 'Seri ') + (i + 1), colorOf(d, i)]);
     if (legItems.length) {
       ctx.font = fs(12) + 'px ' + FONT; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
       const lh = fs(18); const sw = fs(10);
@@ -273,7 +274,7 @@
       const tot = vals.reduce((a, b) => a + b, 0);
       const cx = (left + right) / 2; const cy = (top + bottom) / 2; const R = Math.max(10, Math.min(right - left, bottom - top) / 2 - 4);
       const r0 = d.type === 'donut' ? R * 0.55 : 0;
-      if (!tot) { ctx.font = fs(13) + 'px ' + FONT; ctx.fillStyle = '#8a94a3'; ctx.textAlign = 'center'; ctx.fillText('Semua nilai nol / negatif', cx, cy); return; }
+      if (!tot) { ctx.font = fs(13) + 'px ' + FONT; ctx.fillStyle = '#8a94a3'; ctx.textAlign = 'center'; ctx.fillText(EN() ? 'All values are zero / negative' : 'Semua nilai nol / negatif', cx, cy); return; }
       let a = -Math.PI / 2;
       vals.forEach((v, i) => {
         if (!v) return;

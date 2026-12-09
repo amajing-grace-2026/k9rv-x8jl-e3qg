@@ -1,8 +1,8 @@
 // Amajing Sheet service worker — ganti CACHE_NAME setiap rilis
-const CACHE_NAME = 'amajing-sheet-v2';
+const CACHE_NAME = 'amajing-sheet-v3';
 const SHELL = [
   './', './index.html', './style.css', './manifest.json',
-  './js/format.js', './js/formula.js', './js/xlsx.js', './js/chart.js', './js/app.js',
+  './js/format.js', './js/formula.js', './js/xlsx.js', './js/chart.js', './js/i18n.js', './js/app.js',
   './brand/ikon.svg', './brand/ikon-192.png', './brand/ikon-512.png', './brand/ikon-maskable-512.png', './brand/apple-touch-icon.png', './brand/logo-kecil.svg',
 ];
 self.addEventListener('install', (e) => {
