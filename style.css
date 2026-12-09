@@ -183,3 +183,27 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   .foot { font-size: 10.5px; }
 }
 @media print { .app { display: none; } }
+
+/* grafik */
+.chart-layer { position: absolute; inset: 0; pointer-events: none; z-index: 2; overflow: hidden; }
+.chart-pane { position: absolute; overflow: hidden; pointer-events: none; }
+.chart { position: absolute; left: 0; top: 0; pointer-events: auto; background: #fff; border: 1px solid #d0d5dd; box-shadow: 0 1px 4px rgba(0, 0, 0, .08); cursor: move; touch-action: none; }
+.chart canvas { display: block; width: 100%; height: 100%; }
+.chart.on { outline: 2px solid var(--accent); outline-offset: 0; }
+.chart .h { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; background: #fff; border: 2px solid var(--accent); border-radius: 50%; display: none; }
+.chart.on .h { display: block; }
+.chart .h[data-h=nw] { left: 0; top: 0; cursor: nwse-resize; } .chart .h[data-h=n] { left: 50%; top: 0; cursor: ns-resize; } .chart .h[data-h=ne] { left: 100%; top: 0; cursor: nesw-resize; }
+.chart .h[data-h=e] { left: 100%; top: 50%; cursor: ew-resize; } .chart .h[data-h=se] { left: 100%; top: 100%; cursor: nwse-resize; } .chart .h[data-h=s] { left: 50%; top: 100%; cursor: ns-resize; }
+.chart .h[data-h=sw] { left: 0; top: 100%; cursor: nesw-resize; } .chart .h[data-h=w] { left: 0; top: 50%; cursor: ew-resize; }
+@media (pointer: coarse) { .chart .h { width: 20px; height: 20px; margin: -10px 0 0 -10px; } }
+.chart-tip { position: fixed; z-index: 70; background: #1f2937; color: #fff; font-size: 12.5px; padding: 5px 9px; border-radius: 6px; pointer-events: none; white-space: nowrap; box-shadow: 0 4px 14px rgba(0, 0, 0, .2); }
+.ch-types { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.ch-types button { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 7px 4px; border: 1px solid #d5dbe1; border-radius: 8px; background: #fff; font-size: 11.5px; color: var(--ink); }
+.ch-types button:hover { background: var(--hover); }
+.ch-types button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.ch-types svg { width: 26px; height: 26px; }
+.ch-prev { display: block; width: 100%; height: 200px; border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; }
+.ch-row { display: flex; gap: 6px; }
+.ch-row input { flex: 1; min-width: 0; }
+.ch-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.ch-note { font-size: 12.5px; color: #b45309; min-height: 1em; }

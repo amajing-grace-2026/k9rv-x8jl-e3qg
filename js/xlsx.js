@@ -241,8 +241,10 @@
       if (!rel || !/worksheet$/.test(rel.type)) continue; // lewati chartsheet
       const xml = await z.text(rel.target);
       if (!xml) continue;
-      sheets.push(parseSheet(xml, name, sst, xfStyle, date1904, xfNf));
-      if (se.getAttribute('state') === 'hidden' || se.getAttribute('state') === 'veryHidden') sheets[sheets.length - 1].hidden = true;
+      const sh = parseSheet(xml, name, sst, xfStyle, date1904, xfNf);
+      sheets.push(sh);
+      if (se.getAttribute('state') === 'hidden' || se.getAttribute('state') === 'veryHidden') sh.hidden = true;
+      try { await readDrawings(z, rel.target, sh, theme); } catch (e) { console.warn('Grafik tidak terbaca', e); sh.lost = (sh.lost || 0) + 1; }
     }
     if (!sheets.length) throw new Error('Tidak ada sheet yang bisa dibaca di file ini.');
     return { sheets, active: Math.min(active, sheets.length - 1) };
@@ -322,6 +324,112 @@
   }
   const isErrObj = (v) => v && typeof v === 'object' && v.code;
 
+  // ================= GRAFIK: baca =================
+  const EMU = 9525;
+  const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+  const colPx = (sh, c) => (sh.colHidden && sh.colHidden[c] ? 0 : sh.colW && sh.colW[c] != null ? sh.colW[c] : sh.defW || 90);
+  const rowPx = (sh, r) => (sh.rowHidden && sh.rowHidden[r] ? 0 : sh.rowH && sh.rowH[r] != null ? sh.rowH[r] : sh.defH || 21);
+  function pxToCell(sh, x, axis) { // posisi absolut → {i, off}
+    let i = 0; const f = axis === 'c' ? colPx : rowPx;
+    while (i < 20000) { const w = f(sh, i); if (x < w || (w === 0 && x <= 0)) break; x -= w; i++; }
+    return { i, off: Math.max(0, x) };
+  }
+  async function readDrawings(z, sheetPath, sh, theme) {
+    const srels = await rels(z, sheetPath);
+    for (const rel of Object.values(srels)) {
+      if (!/\/drawing$/.test(rel.type)) continue;
+      const dx = await z.text(rel.target); if (!dx) continue;
+      const ddoc = xmlParse(dx); const drels = await rels(z, rel.target);
+      const root = ddoc.documentElement;
+      for (const an of kids(root)) {
+        if (!/Anchor$/.test(an.localName)) continue;
+        const gf = all(an, 'graphicFrame')[0]; const chEl = gf && all(gf, 'chart').find((e) => e.namespaceURI && /chart$/.test(e.namespaceURI));
+        if (!chEl) { if (kids(an).some((k) => /^(pic|sp|grpSp|cxnSp|graphicFrame)$/.test(k.localName))) sh.lost = (sh.lost || 0) + 1; continue; }
+        const rid = chEl.getAttributeNS(R_NS, 'id') || chEl.getAttribute('r:id'); const crel = drels[rid];
+        if (!crel) continue;
+        const cx = await z.text(crel.target); if (!cx) continue;
+        const ch = parseChart(cx, theme); if (!ch) { sh.lost = (sh.lost || 0) + 1; continue; }
+        const pt = (el) => ({ c: +(all(el, 'col')[0] || {}).textContent || 0, dx: Math.round(+((all(el, 'colOff')[0] || {}).textContent || 0) / EMU), r: +(all(el, 'row')[0] || {}).textContent || 0, dy: Math.round(+((all(el, 'rowOff')[0] || {}).textContent || 0) / EMU) });
+        const ext = kid(an, 'ext') || all(an, 'ext').find((e) => e.parentNode && e.parentNode.localName === 'xfrm');
+        let a; let w = 480; let h = 288;
+        if (an.localName === 'absoluteAnchor') {
+          const pos = kid(an, 'pos'); const x = Math.round(+attr(pos, 'x') / EMU); const y = Math.round(+attr(pos, 'y') / EMU);
+          const cc = pxToCell(sh, x, 'c'); const rr = pxToCell(sh, y, 'r'); a = { c: cc.i, dx: cc.off, r: rr.i, dy: rr.off };
+        } else a = pt(kid(an, 'from'));
+        if (an.localName === 'twoCellAnchor') {
+          const t = pt(kid(an, 'to'));
+          w = t.dx - a.dx; for (let c = a.c; c < t.c; c++) w += colPx(sh, c);
+          h = t.dy - a.dy; for (let r = a.r; r < t.r; r++) h += rowPx(sh, r);
+        } else if (ext && attr(ext, 'cx')) { w = Math.round(+attr(ext, 'cx') / EMU); h = Math.round(+attr(ext, 'cy') / EMU); }
+        ch.a = a; ch.w = Math.max(60, Math.round(w)); ch.h = Math.max(40, Math.round(h));
+        (sh.charts || (sh.charts = [])).push(ch);
+      }
+    }
+  }
+  function fillColor(spPr, theme) {
+    if (!spPr) return null;
+    let fill = kid(spPr, 'solidFill');
+    if (!fill) { const ln = kid(spPr, 'ln'); fill = ln && kid(ln, 'solidFill'); }
+    if (!fill) return null;
+    const s = kid(fill, 'srgbClr'); if (s) return '#' + s.getAttribute('val').toUpperCase();
+    const sc = kid(fill, 'schemeClr');
+    if (sc) { const m = /^accent(\d)$/.exec(sc.getAttribute('val')); if (m) return '#' + theme[3 + +m[1]]; }
+    return null;
+  }
+  function cacheOf(el) {
+    if (!el) return null;
+    const c = all(el, 'strCache')[0] || all(el, 'numCache')[0] || all(el, 'strLit')[0] || all(el, 'numLit')[0];
+    if (!c) return null;
+    const n = +((kid(c, 'ptCount') || {}).getAttribute ? kid(c, 'ptCount').getAttribute('val') : 0) || 0;
+    const out = new Array(n).fill(null);
+    for (const p of kids(c, 'pt')) { const i = +p.getAttribute('idx'); const v = (kid(p, 'v') || {}).textContent; out[i] = v; }
+    return out;
+  }
+  const refOf = (el) => { const f = el && all(el, 'f')[0]; const t = f ? f.textContent.trim() : ''; return t && !/^\(/.test(t) ? t.replace(/^=/, '') : null; };
+  function parseChart(xml, theme) {
+    const doc = xmlParse(xml);
+    const plot = all(doc, 'plotArea')[0]; if (!plot) return null;
+    const groups = kids(plot).filter((e) => /Chart$/.test(e.localName));
+    if (!groups.length) return null;
+    const g0 = groups[0]; const ln = g0.localName;
+    const val = (el, n) => { const e = kid(el, n); return e ? e.getAttribute('val') : null; };
+    const grp = val(g0, 'grouping') || '';
+    let type = 'col';
+    if (/^bar(3D)?Chart$/.test(ln)) type = (val(g0, 'barDir') === 'bar' ? 'bar' : 'col') + (/stacked/i.test(grp) ? 'Stack' : '');
+    else if (/^(line|line3D|stock|radar)Chart$/.test(ln)) type = 'line';
+    else if (/^area(3D)?Chart$/.test(ln)) type = 'area';
+    else if (/^(pie|pie3D|ofPie)Chart$/.test(ln)) type = 'pie';
+    else if (ln === 'doughnutChart') type = 'donut';
+    else if (/^(scatter|bubble)Chart$/.test(ln)) type = 'scatter';
+    const series = []; let ptColors = null; const colors = [];
+    for (const g of groups) {
+      for (const s of kids(g, 'ser')) {
+        const o = {};
+        const tx = kid(s, 'tx');
+        if (tx) { const r = refOf(tx); if (r) o.tx = r; const cv = cacheOf(tx); if (cv && cv[0] != null) o.txt = cv[0]; else { const v = kid(tx, 'v'); if (v) o.txt = v.textContent; } }
+        const cat = kid(s, 'cat') || kid(s, 'xVal'); const vl = kid(s, 'val') || kid(s, 'yVal');
+        if (cat) { o.cat = refOf(cat); o.catLit = cacheOf(cat); o.catNum = !!(all(cat, 'numRef')[0] || all(cat, 'numLit')[0]); }
+        if (vl) { o.val = refOf(vl); o.valLit = cacheOf(vl); }
+        if (!o.val && !o.valLit) continue;
+        colors.push(fillColor(kid(s, 'spPr'), theme) || (kid(s, 'marker') && fillColor(kid(kid(s, 'marker'), 'spPr'), theme)) || null);
+        if (type === 'pie' || type === 'donut') {
+          const dp = kids(s, 'dPt'); if (dp.length) { ptColors = []; for (const p of dp) ptColors[+val(p, 'idx')] = fillColor(kid(p, 'spPr'), theme); }
+        }
+        series.push(o);
+      }
+    }
+    if (!series.length) return null;
+    const chartEl = all(doc, 'chart').find((e) => e.parentNode && e.parentNode.localName === 'chartSpace');
+    let title = '';
+    const tEl = chartEl && kid(chartEl, 'title');
+    if (tEl) { title = all(tEl, 't').map((x) => x.textContent).join('').trim(); if (!title) { const r = refOf(tEl); if (!r && series.length === 1) title = series[0].txt || ''; } }
+    const legEl = chartEl && kid(chartEl, 'legend');
+    let legend = 'none';
+    if (legEl) { const p = val(legEl, 'legendPos') || 'r'; legend = p === 'b' ? 'b' : p === 't' ? 't' : 'r'; }
+    const labels = all(plot, 'dLbls').some((d) => { const sv = kid(d, 'showVal'); return sv && (sv.getAttribute('val') === '1' || sv.getAttribute('val') === 'true'); });
+    return { type, title, legend, labels, series, colors: colors.some(Boolean) ? colors : null, ptColors };
+  }
+
   // ================= TULIS =================
   const BUILTIN_REV = { General: 0, '0': 1, '0.00': 2, '#,##0': 3, '#,##0.00': 4, '0%': 9, '0.00%': 10, '0.00E+00': 11, 'h:mm AM/PM': 18, 'h:mm:ss AM/PM': 19, '@': 49 };
   const hexArgb = (h) => 'FF' + h.replace('#', '').toUpperCase().padStart(6, '0').slice(0, 6);
@@ -330,7 +438,9 @@
    * wb: { sheets:[{name, cells:Map, colW, rowH, colHidden, rowHidden, merges, freeze, defW, filter}], styles:[], active }
    * valueOf(si, r, c) → nilai terhitung (untuk cache hasil rumus)
    */
-  async function writeXlsx(wb, valueOf) {
+  async function writeXlsx(wb, valueOf, opt) {
+    opt = opt || {};
+    const drawings = []; let chartNo = 0;
     const styles = wb.styles;
     const fonts = ['<font><sz val="11"/><name val="Calibri"/><family val="2"/></font>']; const fontIdx = new Map([[fonts[0], 0]]);
     const fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>']; const fillIdx = new Map();
@@ -426,12 +536,20 @@
       let out = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">';
       out += '<dimension ref="' + (rowKeys.length ? 'A1:' + FX.addr(maxR, maxC) : 'A1') + '"/>';
       out += '<sheetViews><sheetView workbookViewId="0"' + (si === wb.active ? ' tabSelected="1"' : '') + '>' + pane + '</sheetView></sheetViews>';
-      out += '<sheetFormatPr defaultRowHeight="15" defaultColWidth="' + (defW / 7).toFixed(2) + '"/>';
+      const defH = sh.defH || 21; out += '<sheetFormatPr defaultRowHeight="' + +(defH * 0.75).toFixed(2) + '"' + (defH !== 20 ? ' customHeight="1"' : '') + ' defaultColWidth="' + (defW / 7).toFixed(2) + '"/>';
       if (cols) out += '<cols>' + cols + '</cols>';
       out += '<sheetData>' + x + '</sheetData>';
       if (sh.filter) out += '<autoFilter ref="' + FX.rangeAddr(sh.filter.r, sh.filter.c1, Math.max(sh.filter.r, sh.filter.r2 || maxR), sh.filter.c2) + '"/>';
       if (sh.merges && sh.merges.length) out += '<mergeCells count="' + sh.merges.length + '">' + sh.merges.map((m) => '<mergeCell ref="' + FX.rangeAddr(m.r1, m.c1, m.r2, m.c2) + '"/>').join('') + '</mergeCells>';
-      out += '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/></worksheet>';
+      out += '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>';
+      const chs = (sh.charts || []).filter((ch) => ch && ch.a);
+      if (chs.length && opt.chartData) {
+        const dn = drawings.length + 1; const items = [];
+        chs.forEach((ch) => { chartNo++; items.push({ no: chartNo, xml: chartXml(ch, opt.chartData(si, ch)), anchor: anchorXml(sh, ch, items.length + 1, chartNo) }); });
+        drawings.push({ si, dn, items });
+        out += '<drawing r:id="rId1"/>';
+      }
+      out += '</worksheet>';
       sheetXml.push(out);
     });
 
@@ -441,6 +559,7 @@
       wb.sheets.map((_, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') +
       '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
       '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>' +
+      drawings.map((d) => '<Override PartName="/xl/drawings/drawing' + d.dn + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' + d.items.map((it) => '<Override PartName="/xl/charts/chart' + it.no + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>').join('')).join('') +
       '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>';
     files.push(['[Content_Types].xml', ct]);
     files.push(['_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>']);
@@ -455,6 +574,13 @@
       '<Relationship Id="rId' + (n + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
       '<Relationship Id="rId' + (n + 2) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>']);
     sheetXml.forEach((x, i) => files.push(['xl/worksheets/sheet' + (i + 1) + '.xml', x]));
+    const RELS = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">';
+    for (const d of drawings) {
+      files.push(['xl/worksheets/_rels/sheet' + (d.si + 1) + '.xml.rels', RELS + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing' + d.dn + '.xml"/></Relationships>']);
+      files.push(['xl/drawings/drawing' + d.dn + '.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' + d.items.map((it) => it.anchor).join('') + '</xdr:wsDr>']);
+      files.push(['xl/drawings/_rels/drawing' + d.dn + '.xml.rels', RELS + d.items.map((it, j) => '<Relationship Id="rId' + (j + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart' + it.no + '.xml"/>').join('') + '</Relationships>']);
+      for (const it of d.items) files.push(['xl/charts/chart' + it.no + '.xml', it.xml]);
+    }
     const stylesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
       (numFmts.length ? '<numFmts count="' + numFmts.length + '">' + numFmts.map((f, i) => '<numFmt numFmtId="' + (164 + i) + '" formatCode="' + esc(f) + '"/>').join('') + '</numFmts>' : '') +
       '<fonts count="' + fonts.length + '">' + fonts.join('') + '</fonts>' +
@@ -467,6 +593,70 @@
     files.push(['xl/sharedStrings.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="' + sst.length + '" uniqueCount="' + sst.length + '">' +
       sst.map((s) => '<si><t' + (/^\s|\s$|\n/.test(s) ? ' xml:space="preserve"' : '') + '>' + esc(s) + '</t></si>').join('') + '</sst>']);
     return zip(files);
+  }
+
+  // ================= GRAFIK: tulis =================
+  function anchorXml(sh, ch, id, no) {
+    const a = ch.a; let x = a.dx + ch.w; let c = a.c; while (c < 16000 && x >= colPx(sh, c) && colPx(sh, c) > 0) { x -= colPx(sh, c); c++; }
+    let y = a.dy + ch.h; let r = a.r; while (r < 1048000 && y >= rowPx(sh, r) && rowPx(sh, r) > 0) { y -= rowPx(sh, r); r++; }
+    const pt = (tag, cc, dx, rr, dy) => '<xdr:' + tag + '><xdr:col>' + cc + '</xdr:col><xdr:colOff>' + Math.round(dx * EMU) + '</xdr:colOff><xdr:row>' + rr + '</xdr:row><xdr:rowOff>' + Math.round(dy * EMU) + '</xdr:rowOff></xdr:' + tag + '>';
+    return '<xdr:twoCellAnchor editAs="oneCell">' + pt('from', a.c, a.dx, a.r, a.dy) + pt('to', c, x, r, y) +
+      '<xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="' + (id + 1) + '" name="Grafik ' + no + '"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>' +
+      '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rId' + id + '"/></a:graphicData></a:graphic></xdr:graphicFrame><xdr:clientData/></xdr:twoCellAnchor>';
+  }
+  const hx = (c) => String(c || '#0f766e').replace('#', '').toUpperCase().slice(0, 6);
+  const solid = (c, alpha) => '<a:solidFill><a:srgbClr val="' + hx(c) + '">' + (alpha ? '<a:alpha val="' + alpha + '"/>' : '') + '</a:srgbClr></a:solidFill>';
+  function strCache(vals) { return '<c:strCache><c:ptCount val="' + vals.length + '"/>' + vals.map((v, i) => (v == null || v === '' ? '' : '<c:pt idx="' + i + '"><c:v>' + esc(v) + '</c:v></c:pt>')).join('') + '</c:strCache>'; }
+  function numCache(vals) { return '<c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="' + vals.length + '"/>' + vals.map((v, i) => (typeof v === 'number' && isFinite(v) ? '<c:pt idx="' + i + '"><c:v>' + v + '</c:v></c:pt>' : '')).join('') + '</c:numCache>'; }
+  function chartXml(ch, cd) {
+    const t = ch.type || 'col'; const pie = t === 'pie' || t === 'donut'; const sc = t === 'scatter';
+    const ser = cd.series.map((s, i) => {
+      const col = (cd.colors && cd.colors[i]) || '#0f766e';
+      let x = '<c:ser><c:idx val="' + i + '"/><c:order val="' + i + '"/>';
+      if (s.nameRef) x += '<c:tx><c:strRef><c:f>' + esc(s.nameRef) + '</c:f>' + strCache([s.name || '']) + '</c:strRef></c:tx>';
+      else if (s.name) x += '<c:tx><c:v>' + esc(s.name) + '</c:v></c:tx>';
+      if (t === 'line') x += '<c:spPr><a:ln w="28575" cap="rnd">' + solid(col) + '<a:round/></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="5"/><c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="19050">' + solid(col) + '</a:ln></c:spPr></c:marker>';
+      else if (sc) x += '<c:spPr><a:ln w="19050"><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val="circle"/><c:size val="6"/><c:spPr>' + solid(col) + '<a:ln><a:noFill/></a:ln></c:spPr></c:marker>';
+      else if (t === 'area') x += '<c:spPr>' + solid(col, 55000) + '<a:ln w="25400">' + solid(col) + '</a:ln></c:spPr>';
+      else if (!pie) x += '<c:spPr>' + solid(col) + '</c:spPr><c:invertIfNegative val="0"/>';
+      if (pie) x += cd.series[0].vals.map((_, j) => '<c:dPt><c:idx val="' + j + '"/><c:bubble3D val="0"/><c:spPr>' + solid((cd.ptColors && cd.ptColors[j]) || '#0f766e') + '<a:ln w="12700"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:ln></c:spPr></c:dPt>').join('');
+      const catTag = sc ? 'xVal' : 'cat'; const valTag = sc ? 'yVal' : 'val';
+      if (s.catVals) {
+        if (s.catNum) x += '<c:' + catTag + '>' + (s.catRef ? '<c:numRef><c:f>' + esc(s.catRef) + '</c:f>' + numCache(s.catVals) + '</c:numRef>' : '<c:numLit>' + numCache(s.catVals).slice(12, -13) + '</c:numLit>') + '</c:' + catTag + '>';
+        else x += '<c:' + catTag + '>' + (s.catRef ? '<c:strRef><c:f>' + esc(s.catRef) + '</c:f>' + strCache(s.catVals) + '</c:strRef>' : '<c:strLit>' + strCache(s.catVals).slice(12, -13) + '</c:strLit>') + '</c:' + catTag + '>';
+      }
+      x += '<c:' + valTag + '>' + (s.valRef ? '<c:numRef><c:f>' + esc(s.valRef) + '</c:f>' + numCache(s.vals) + '</c:numRef>' : '<c:numLit>' + numCache(s.vals).slice(12, -13) + '</c:numLit>') + '</c:' + valTag + '>';
+      if (t === 'line' || sc) x += '<c:smooth val="0"/>';
+      return x + '</c:ser>';
+    }).join('');
+    const dl = ch.labels || pie ? '<c:dLbls><c:showLegendKey val="0"/><c:showVal val="' + (ch.labels ? 1 : 0) + '"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="' + (pie && !ch.labels ? 1 : 0) + '"/><c:showBubbleSize val="0"/></c:dLbls>' : '';
+    const ax = '<c:axId val="500001"/><c:axId val="500002"/>';
+    let g;
+    if (t === 'col' || t === 'colStack' || t === 'bar' || t === 'barStack') {
+      const st = /Stack$/.test(t);
+      g = '<c:barChart><c:barDir val="' + (t.startsWith('bar') ? 'bar' : 'col') + '"/><c:grouping val="' + (st ? 'stacked' : 'clustered') + '"/><c:varyColors val="0"/>' + ser + dl + '<c:gapWidth val="' + (st ? 60 : 80) + '"/>' + (st ? '<c:overlap val="100"/>' : '') + ax + '</c:barChart>';
+    } else if (t === 'line') g = '<c:lineChart><c:grouping val="standard"/><c:varyColors val="0"/>' + ser + dl + '<c:marker val="1"/>' + ax + '</c:lineChart>';
+    else if (t === 'area') g = '<c:areaChart><c:grouping val="standard"/><c:varyColors val="0"/>' + ser + dl + ax + '</c:areaChart>';
+    else if (t === 'pie') g = '<c:pieChart><c:varyColors val="1"/>' + ser + dl + '<c:firstSliceAng val="0"/></c:pieChart>';
+    else if (t === 'donut') g = '<c:doughnutChart><c:varyColors val="1"/>' + ser + dl + '<c:firstSliceAng val="0"/><c:holeSize val="55"/></c:doughnutChart>';
+    else g = '<c:scatterChart><c:scatterStyle val="lineMarker"/><c:varyColors val="0"/>' + ser + dl + ax + '</c:scatterChart>';
+    const txPr = '<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900"><a:solidFill><a:srgbClr val="595959"/></a:solidFill></a:defRPr></a:pPr><a:endParaRPr lang="id-ID"/></a:p></c:txPr>';
+    const line = '<c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="BFBFBF"/></a:solidFill></a:ln></c:spPr>';
+    const grid = '<c:majorGridlines><c:spPr><a:ln w="9525"><a:solidFill><a:srgbClr val="E6E8EC"/></a:solidFill></a:ln></c:spPr></c:majorGridlines>';
+    const horiz = t === 'bar' || t === 'barStack';
+    let axes = '';
+    if (!pie) {
+      const valAx = (id, cross, pos, gl, cb, cr) => '<c:valAx><c:axId val="' + id + '"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="' + pos + '"/>' + (gl ? grid : '') + '<c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="nextTo"/><c:spPr><a:ln><a:noFill/></a:ln></c:spPr>' + txPr + '<c:crossAx val="' + cross + '"/><c:crosses val="' + (cr || 'autoZero') + '"/><c:crossBetween val="' + cb + '"/></c:valAx>';
+      if (sc) axes = valAx(500001, 500002, 'b', false, 'midCat') + valAx(500002, 500001, 'l', true, 'midCat');
+      else axes = '<c:catAx><c:axId val="500001"/><c:scaling><c:orientation val="' + (horiz ? 'maxMin' : 'minMax') + '"/></c:scaling><c:delete val="0"/><c:axPos val="' + (horiz ? 'l' : 'b') + '"/><c:numFmt formatCode="General" sourceLinked="1"/><c:majorTickMark val="none"/><c:minorTickMark val="none"/><c:tickLblPos val="low"/>' + line + txPr + '<c:crossAx val="500002"/><c:crosses val="autoZero"/><c:auto val="1"/><c:lblAlgn val="ctr"/><c:lblOffset val="100"/><c:noMultiLvlLbl val="0"/></c:catAx>' +
+        valAx(500002, 500001, horiz ? 'b' : 'l', true, 'between', horiz ? 'max' : '');
+    }
+    let leg = ch.legend || 'auto'; if (leg === 'auto') leg = pie || cd.series.length > 1 ? 'b' : 'none';
+    const title = ch.title ? '<c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="1400" b="1"/></a:pPr><a:r><a:rPr lang="id-ID" sz="1400" b="1"/><a:t>' + esc(ch.title) + '</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title><c:autoTitleDeleted val="0"/>' : '<c:autoTitleDeleted val="1"/>';
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:roundedCorners val="0"/><c:chart>' + title +
+      '<c:plotArea><c:layout/>' + g + axes + '</c:plotArea>' + (leg !== 'none' ? '<c:legend><c:legendPos val="' + leg + '"/><c:overlay val="0"/>' + txPr + '</c:legend>' : '') + '<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart>' +
+      '<c:spPr><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln w="9525"><a:solidFill><a:srgbClr val="D9D9D9"/></a:solidFill></a:ln></c:spPr>' +
+      '<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr><a:latin typeface="Calibri"/></a:defRPr></a:pPr><a:endParaRPr lang="id-ID"/></a:p></c:txPr></c:chartSpace>';
   }
 
   // ================= CSV =================

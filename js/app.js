@@ -37,7 +37,7 @@
   });
 
   // ================= model =================
-  function newSheet(name) { return { name, cells: new Map(), colW: {}, rowH: {}, colHidden: {}, rowHidden: {}, rowUser: {}, merges: [], freeze: { r: 0, c: 0 }, defW: DEF_W, defH: DEF_H, filter: null, fh: [] }; }
+  function newSheet(name) { return { name, cells: new Map(), colW: {}, rowH: {}, colHidden: {}, rowHidden: {}, rowUser: {}, merges: [], freeze: { r: 0, c: 0 }, defW: DEF_W, defH: DEF_H, filter: null, fh: [], charts: [] }; }
   function normSheet(s) {
     const d = newSheet(s.name || 'Sheet');
     for (const k of Object.keys(d)) if (s[k] !== undefined && s[k] !== null) d[k] = s[k];
@@ -73,7 +73,7 @@
   function snapshot() {
     return {
       active: si, sel: { ...sel },
-      sheets: wb.sheets.map((s) => ({ ...s, cells: new Map(s.cells), colW: { ...s.colW }, rowH: { ...s.rowH }, colHidden: { ...s.colHidden }, rowHidden: { ...s.rowHidden }, rowUser: { ...s.rowUser }, merges: s.merges.map((m) => ({ ...m })), freeze: { ...s.freeze }, filter: s.filter ? JSON.parse(JSON.stringify(s.filter)) : null, fh: (s.fh || []).slice() })),
+      sheets: wb.sheets.map((s) => ({ ...s, cells: new Map(s.cells), colW: { ...s.colW }, rowH: { ...s.rowH }, colHidden: { ...s.colHidden }, rowHidden: { ...s.rowHidden }, rowUser: { ...s.rowUser }, merges: s.merges.map((m) => ({ ...m })), freeze: { ...s.freeze }, filter: s.filter ? JSON.parse(JSON.stringify(s.filter)) : null, fh: (s.fh || []).slice(), charts: (s.charts || []).map((c) => JSON.parse(JSON.stringify(c))) })),
     };
   }
   function pushUndo() {
@@ -81,7 +81,7 @@
     const big = wb.sheets.reduce((a, s) => a + s.cells.size, 0) > 60000;
     while (undoStack.length > (big ? 15 : 100)) undoStack.shift();
   }
-  function restore(snap) { wb.sheets = snap.sheets; si = Math.min(snap.active, wb.sheets.length - 1); sel = snap.sel; changed(true); renderTabs(); }
+  function restore(snap) { selChart = null; wb.sheets = snap.sheets; si = Math.min(snap.active, wb.sheets.length - 1); sel = snap.sel; changed(true); renderTabs(); }
   function undo() { if (edit) cancelEdit(); const s = undoStack.pop(); if (!s) return toast('Tidak ada yang bisa diurungkan'); redoStack.push(snapshot()); restore(s); }
   function redo() { if (edit) cancelEdit(); const s = redoStack.pop(); if (!s) return; undoStack.push(snapshot()); restore(s); }
 
@@ -97,8 +97,9 @@
   const rowHeight = (sh, r) => (sh.rowHidden[r] || fhSet(sh).has(r) ? 0 : sh.rowH[r] != null ? sh.rowH[r] : sh.defH || DEF_H);
   function buildGeo() {
     const sh = S(); const b = engine.bounds(si);
-    const nR = Math.min(MAXR, Math.max(sh._nR || 0, b.r + 101, 1000, sh.freeze.r + 50, sel.ar + 1));
-    const nC = Math.min(MAXC, Math.max(sh._nC || 0, b.c + 6, 26, sh.freeze.c + 10, sel.ac + 1));
+    let chR = 0; let chC = 0; for (const ch of sh.charts || []) if (ch && ch.a) { chR = Math.max(chR, ch.a.r + Math.ceil((ch.a.dy + ch.h) / 15) + 20); chC = Math.max(chC, ch.a.c + Math.ceil((ch.a.dx + ch.w) / 40) + 4); }
+    const nR = Math.min(MAXR, Math.max(sh._nR || 0, b.r + 101, 1000, sh.freeze.r + 50, sel.ar + 1, chR));
+    const nC = Math.min(MAXC, Math.max(sh._nC || 0, b.c + 6, 26, sh.freeze.c + 10, sel.ac + 1, chC));
     sh._nR = nR; sh._nC = nC;
     const colX = new Float64Array(nC + 1); for (let c = 0; c < nC; c++) colX[c + 1] = colX[c] + colWidth(sh, c);
     const rowY = new Float64Array(nR + 1); for (let r = 0; r < nR; r++) rowY[r + 1] = rowY[r] + rowHeight(sh, r);
@@ -258,6 +259,7 @@
     ctx.fillStyle = '#9aa5b1';
     if (v.fr) ctx.fillRect(0, HH + v.fh - px, v.W, 2 * px * Math.max(1, Math.round(dpr)));
     if (v.fc) ctx.fillRect(hw + v.fw - px, 0, 2 * px * Math.max(1, Math.round(dpr)), v.H);
+    drawCharts(v);
     if (edit) positionEditor();
   }
 
@@ -834,6 +836,11 @@
       if (axis === 'r') { const x = adj(f.r, f.r2); if (!x) { sh.filter = null; sh.fh = []; } else { f.r = x[0]; f.r2 = x[1]; sh.fh = (sh.fh || []).map((r) => (delta < 0 && r >= at && r < at - delta ? -1 : r >= at ? r + delta : r)).filter((r) => r >= 0); } }
       else { const x = adj(f.c1, f.c2); if (!x) { sh.filter = null; sh.fh = []; } else { const crit = {}; for (const [k, v] of Object.entries(f.crit || {})) { let p = +k; if (delta < 0 && p >= at && p < at - delta) continue; if (p >= at) p += delta; crit[p] = v; } f.c1 = x[0]; f.c2 = x[1]; f.crit = crit; } }
     }
+    if (sh.charts && sh.charts.length) {
+      const k = axis === 'r' ? 'r' : 'c'; const dk = axis === 'r' ? 'dy' : 'dx';
+      sh.charts = sh.charts.map((ch) => { const a = { ...ch.a }; let p = a[k]; if (delta > 0) { if (p >= at) p += delta; } else if (p >= at && p < at - delta) { p = at; a[dk] = 0; } else if (p >= at) p += delta; a[k] = Math.max(0, p); return { ...ch, a }; });
+    }
+    for (const s2 of wb.sheets) if (s2.charts && s2.charts.length) s2.charts = s2.charts.map((ch) => mapChartRefs(ch, viaFormula((f) => FX.structuralFormula(f, s2.name, sh.name, axis, at, delta))));
     sh._nR = 0; sh._nC = 0;
   }
   function insertRows(below) {
@@ -1249,6 +1256,7 @@
   function switchSheet(i, keepEdit) {
     if (i === si || !wb.sheets[i]) { renderTabs(); return; }
     if (edit && !keepEdit && !edit.pointing) commitEdit();
+    selChart = null;
     const cur = S(); cur._sel = { ...sel }; cur._scroll = [scroller.scrollLeft, scroller.scrollTop];
     si = i; const sh = S();
     sel = sh._sel ? { ...sh._sel } : { ar: 0, ac: 0, er: 0, ec: 0 };
@@ -1264,6 +1272,7 @@
     if (wb.sheets.some((s, j) => j !== i && s.name.toLowerCase() === name.toLowerCase())) { toast('Nama sheet sudah dipakai'); return renderTabs(); }
     pushUndo();
     for (const s of wb.sheets) for (const [k, cell] of s.cells) if (cell.f) { const nf = FX.renameSheetInFormula(cell.f, old, name); if (nf !== cell.f) s.cells.set(k, { ...cell, f: nf }); }
+    for (const s of wb.sheets) if (s.charts && s.charts.length) s.charts = s.charts.map((ch) => mapChartRefs(ch, viaFormula((f) => FX.renameSheetInFormula(f, old, name))));
     wb.sheets[i].name = name; changed(); renderTabs();
   }
   function deleteSheet(i) {
@@ -1272,12 +1281,14 @@
       pushUndo(); const old = wb.sheets[i].name;
       wb.sheets.splice(i, 1);
       for (const s of wb.sheets) for (const [k, cell] of s.cells) if (cell.f) { const nf = FX.renameSheetInFormula(cell.f, old, null); if (nf !== cell.f) s.cells.set(k, { ...cell, f: nf }); }
+      for (const s of wb.sheets) if (s.charts && s.charts.length) s.charts = s.charts.map((ch) => mapChartRefs(ch, viaFormula((f) => FX.renameSheetInFormula(f, old, null))));
       si = Math.min(si, wb.sheets.length - 1); sel = S()._sel || { ar: 0, ac: 0, er: 0, ec: 0 }; changed(true); renderTabs();
     });
   }
   function duplicateSheet(i) {
     pushUndo(); const s = wb.sheets[i];
     const copy = { ...s, name: uniqueName(s.name + ' salinan'), cells: new Map(s.cells), colW: { ...s.colW }, rowH: { ...s.rowH }, colHidden: { ...s.colHidden }, rowHidden: { ...s.rowHidden }, rowUser: { ...s.rowUser }, merges: s.merges.map((m) => ({ ...m })), freeze: { ...s.freeze }, filter: s.filter ? JSON.parse(JSON.stringify(s.filter)) : null, fh: (s.fh || []).slice() };
+    copy.charts = (s.charts || []).map((ch) => ({ ...mapChartRefs(JSON.parse(JSON.stringify(ch)), viaFormula((f) => FX.renameSheetInFormula(f, s.name, copy.name))), id: chartId() }));
     wb.sheets.splice(i + 1, 0, copy); changed(); switchSheet(i + 1);
   }
   function moveSheet(i, d) { const j = i + d; if (j < 0 || j >= wb.sheets.length) return; pushUndo(); const [s] = wb.sheets.splice(i, 1); wb.sheets.splice(j, 0, s); if (si === i) si = j; else if (si === j) si = i; changed(); renderTabs(); }
@@ -1391,6 +1402,7 @@
       ['Cari & ganti', () => openFind(true), false, 'Ctrl+H'],
     ],
     sisip: () => [
+      ['Grafik…', () => chartDialog()], '-',
       ['Baris di atas', () => insertRows(false)], ['Baris di bawah', () => insertRows(true)], ['Kolom di kiri', () => insertCols(false)], ['Kolom di kanan', () => insertCols(true)], '-',
       ['Sheet baru', addSheet], ['Fungsi…', fnDialog], ['Tanggal hari ini', () => insertNow('date'), false, 'Ctrl+;'], ['Jam sekarang', () => insertNow('time'), false, 'Ctrl+Shift+;'],
     ],
@@ -1439,12 +1451,12 @@
       undo, redo, bold: () => toggleStyle('b'), italic: () => toggleStyle('i'), underline: () => toggleStyle('u'), strike: () => toggleStyle('s'),
       fmtRp: () => setNumFmt('"Rp "#,##0'), fmtPct: () => setNumFmt('0%'), decLess: () => changeDecimals(-1), decMore: () => changeDecimals(1),
       alignLeft: () => setAlign('left'), alignCenter: () => setAlign('center'), alignRight: () => setAlign('right'), wrap: toggleWrap, merge: toggleMerge,
-      autosum: autoSum, sortAsc: () => sortCmd(true), sortDesc: () => sortCmd(false), filter: toggleFilter, find: () => openFind(true),
+      chart: () => chartDialog(), autosum: autoSum, sortAsc: () => sortCmd(true), sortDesc: () => sortCmd(false), filter: toggleFilter, find: () => openFind(true),
       borders: () => bordersMenu(r.left, r.bottom + 4), freeze: () => freezeMenu(r.left, r.bottom + 4),
       fontColor: () => paletteMenu('fc', r.left, r.bottom + 4), fillColor: () => paletteMenu('bg', r.left, r.bottom + 4),
     };
     if (map[cmd]) map[cmd]();
-    if (!['borders', 'freeze', 'fontColor', 'fillColor', 'find'].includes(cmd)) focusGrid();
+    if (!['borders', 'freeze', 'fontColor', 'fillColor', 'find', 'chart'].includes(cmd)) focusGrid();
   });
   $('selFmt').onchange = (e) => { if (e.target.value !== '__custom') setNumFmt(e.target.value); focusGrid(); };
   $('selSize').onchange = (e) => { setFontSize(+e.target.value); focusGrid(); };
@@ -1566,6 +1578,327 @@
   }
   function autoFitSelCols() { const g = effRange(selRange()); pushUndo(); for (let c = g.c1; c <= g.c2; c++) autoFitCol(c); changed(true); }
 
+  // ================= grafik =================
+  const CH = window.SheetChart;
+  let selChart = null; let chartSeq = 0; let cp = null;
+  const chartId = () => 'g' + Date.now().toString(36) + (chartSeq++).toString(36);
+  const chartLayer = document.createElement('div'); chartLayer.className = 'chart-layer'; gridWrap.insertBefore(chartLayer, editor);
+  const panes = [0, 1, 2, 3].map(() => { const p = document.createElement('div'); p.className = 'chart-pane'; chartLayer.appendChild(p); return p; });
+  const chartTip = document.createElement('div'); chartTip.className = 'chart-tip'; chartTip.hidden = true; document.body.appendChild(chartTip);
+  const chartEls = new Map();
+  const chartById = (id) => (S().charts || []).find((c) => c.id === id) || null;
+
+  function absRef(sheetName, r1, c1, r2, c2) {
+    const A = (r, c) => '$' + FX.colName(c) + '$' + (r + 1);
+    return FX.quoteSheet(sheetName) + '!' + A(r1, c1) + (r1 === r2 && c1 === c2 ? '' : ':' + A(r2, c2));
+  }
+  function readRef(ref, defSi) {
+    if (!ref) return null;
+    let toks; try { toks = FX.tokenize(String(ref).trim().replace(/^=/, '')); } catch (e) { return null; }
+    if (toks.length !== 1 || toks[0].t !== 'ref') return null;
+    const t = toks[0]; const s = t.sheet != null ? engine.api.findSheet(t.sheet) : defSi;
+    if (s == null || s < 0 || !wb.sheets[s]) return null;
+    const b = engine.bounds(s);
+    return { si: s, r1: t.r1, c1: t.c1, r2: Math.min(t.r2, Math.max(t.r1, b.r)), c2: Math.min(t.c2, Math.max(t.c1, b.c)) };
+  }
+  function refCells(g, all) {
+    const out = []; const sh = wb.sheets[g.si];
+    for (let r = g.r1; r <= g.r2 && out.length < 20000; r++) { if (!all && rowHeight(sh, r) === 0) continue; for (let c = g.c1; c <= g.c2; c++) { if (!all && colWidth(sh, c) === 0) continue; out.push([r, c]); } }
+    return out;
+  }
+  const cNum = (s, r, c) => { const v = engine.value(s, r, c); return typeof v === 'number' && isFinite(v) ? v : null; };
+  const cText = (s, r, c) => { const v = engine.value(s, r, c); if (v === null || v === undefined) return ''; if (FX.isErr(v)) return v.code; return SF.formatValue(v, styleOf(getCell(wb.sheets[s], r, c)).nf).t; };
+  const cNf = (s, r, c) => styleOf(getCell(wb.sheets[s], r, c)).nf || '';
+
+  /** data siap gambar / siap tulis ke xlsx */
+  function chartData(ch, all) {
+    const series = []; let cats = null; let xs = null; let nf = ''; let nfX = '';
+    (ch.series || []).forEach((s) => {
+      let vals; let valRef = null;
+      const gv = readRef(s.val, si);
+      if (gv) { const cs = refCells(gv, all); vals = cs.map(([r, c]) => cNum(gv.si, r, c)); valRef = s.val; if (!nf) { const p = cs.find(([r, c]) => cNum(gv.si, r, c) !== null); if (p) nf = cNf(gv.si, p[0], p[1]); } }
+      else vals = (s.valLit || []).map((x) => (x == null || x === '' || isNaN(+x) ? null : +x));
+      let name = s.txt || ''; let nameRef = null;
+      const gn = readRef(s.tx, si); if (gn) { name = cText(gn.si, gn.r1, gn.c1); nameRef = s.tx; }
+      let cv = null; let cn = null; let catRef = null; let catNum = false;
+      const gc = readRef(s.cat, si);
+      if (gc) { const cs = refCells(gc, all); cv = cs.map(([r, c]) => cText(gc.si, r, c)); cn = cs.map(([r, c]) => cNum(gc.si, r, c)); catRef = s.cat; catNum = cn.length > 0 && cn.every((x) => x !== null); if (!nfX && cs.length) nfX = cNf(gc.si, cs[0][0], cs[0][1]); }
+      else if (s.catLit) { cv = s.catLit.map((x) => (x == null ? '' : String(x))); cn = s.catLit.map((x) => (x == null || x === '' || isNaN(+x) ? null : +x)); catNum = !!s.catNum; }
+      if (!cats && cv) { cats = cv; xs = cn; }
+      series.push({ name, nameRef, vals, valRef, catVals: cv ? (catNum ? cn : cv) : null, catRef, catNum });
+    });
+    const colors = series.map((_, i) => (ch.colors && ch.colors[i]) || CH.PALETTE[i % CH.PALETTE.length]);
+    const n = series[0] ? series[0].vals.length : 0;
+    const ptColors = CH.isPie(ch.type) ? Array.from({ length: n }, (_, i) => (ch.ptColors && ch.ptColors[i]) || CH.PALETTE[i % CH.PALETTE.length]) : (ch.ptColors || null);
+    return { type: ch.type, title: ch.title, legend: ch.legend, labels: ch.labels, cats, xs, series, nf, nfX, colors, ptColors };
+  }
+
+  /** susun seri dari satu rentang, seperti Excel */
+  function seriesFromRange(g, byRow, type) {
+    const sh = wb.sheets[g.si];
+    const isText = (r, c) => { const v = engine.value(g.si, r, c); return typeof v === 'string' && v !== ''; };
+    const isDate = (r, c) => SF.isDateCode(cNf(g.si, r, c));
+    const empty = (r, c) => { const v = engine.value(g.si, r, c); return v === null || v === undefined || v === ''; };
+    if (byRow == null) byRow = (g.c2 - g.c1) > (g.r2 - g.r1);
+    const L = byRow ? { a1: g.c1, a2: g.c2, b1: g.r1, b2: g.r2, at: (a, b) => [b, a] } : { a1: g.r1, a2: g.r2, b1: g.c1, b2: g.c2, at: (a, b) => [a, b] };
+    let hdr = false;
+    if (L.a2 > L.a1) for (let b = L.b1; b <= L.b2; b++) { const [r, c] = L.at(L.a1, b); if (isText(r, c)) { hdr = true; break; } }
+    const d1 = hdr ? L.a1 + 1 : L.a1;
+    let cat = false;
+    if (L.b2 > L.b1) {
+      if (type === 'scatter') cat = true;
+      else { const [r0, c0] = L.at(L.a1, L.b1); if (hdr && empty(r0, c0)) cat = true; else for (let a = d1; a <= L.a2; a++) { const [r, c] = L.at(a, L.b1); if (isText(r, c) || isDate(r, c)) { cat = true; break; } } }
+    }
+    const ref = (a1, b1, a2, b2) => { const [r1, c1] = L.at(a1, b1); const [r2, c2] = L.at(a2, b2); return absRef(sh.name, Math.min(r1, r2), Math.min(c1, c2), Math.max(r1, r2), Math.max(c1, c2)); };
+    const s1 = cat ? L.b1 + 1 : L.b1; const series = [];
+    if (d1 <= L.a2) {
+      for (let b = s1; b <= L.b2 && series.length < 40; b++) {
+        const s = { val: ref(d1, b, L.a2, b) };
+        if (hdr) s.tx = ref(L.a1, b, L.a1, b); else s.txt = 'Seri ' + (b - s1 + 1);
+        if (cat) s.cat = ref(d1, L.b1, L.a2, L.b1);
+        series.push(s);
+      }
+    }
+    const [cr, cc] = L.at(d1, L.b1);
+    return { series: series.filter(hasNumbers), byRow, dateCats: cat && isDate(cr, cc) };
+  }
+  function hasNumbers(s) { const g = readRef(s.val, si); if (!g) return false; for (const [r, c] of refCells(g, true)) if (cNum(g.si, r, c) !== null) return true; return false; }
+  function splitAreas(txt) { const out = []; let q = false; let cur = ''; for (const ch of String(txt)) { if (ch === "'") q = !q; if (!q && (ch === ',' || ch === ';')) { out.push(cur); cur = ''; } else cur += ch; } out.push(cur); return out.map((x) => x.trim()).filter(Boolean); }
+  /** beberapa area (mis. B1:B6, F1:F6) — dibaca per kolom */
+  function seriesFromAreas(areas, type) {
+    const cols = [];
+    for (const g of areas) for (let c = g.c1; c <= g.c2; c++) cols.push({ si: g.si, c, r1: g.r1, r2: g.r2 });
+    if (!cols.length) return { series: [], byRow: false };
+    const val = (k, r) => engine.value(cols[k].si, r, cols[k].c);
+    const isText = (k, r) => { const v = val(k, r); return typeof v === 'string' && v !== ''; };
+    let hdr = false; for (let k = 0; k < cols.length; k++) if (cols[k].r2 > cols[k].r1 && isText(k, cols[k].r1)) { hdr = true; break; }
+    const h = hdr ? 1 : 0;
+    let cat = false;
+    if (cols.length > 1) { const c0 = cols[0]; if (type === 'scatter') cat = true; else for (let r = c0.r1 + h; r <= c0.r2; r++) if (isText(0, r) || SF.isDateCode(cNf(c0.si, r, c0.c))) { cat = true; break; } }
+    const R = (k, a, b) => absRef(wb.sheets[cols[k].si].name, a, cols[k].c, b, cols[k].c);
+    const series = [];
+    for (let k = cat ? 1 : 0; k < cols.length && series.length < 40; k++) {
+      const c = cols[k]; if (c.r1 + h > c.r2) continue;
+      const s = { val: R(k, c.r1 + h, c.r2) };
+      if (hdr) s.tx = R(k, c.r1, c.r1); else s.txt = 'Seri ' + (series.length + 1);
+      if (cat) s.cat = R(0, cols[0].r1 + h, cols[0].r2);
+      series.push(s);
+    }
+    return { series: series.filter(hasNumbers), byRow: false };
+  }
+
+  // --- posisi ---
+  const absX = (ch) => geo.colX[Math.min(ch.a.c, geo.nC)] + ch.a.dx;
+  const absY = (ch) => geo.rowY[Math.min(ch.a.r, geo.nR)] + ch.a.dy;
+  function setAbs(ch, x, y) {
+    x = Math.max(0, x); y = Math.max(0, y);
+    if (x + (ch.w || 0) > geo.colX[geo.nC] - 50 || y + (ch.h || 0) > geo.rowY[geo.nR] - 50) { const sh = S(); sh._nC = Math.min(MAXC, geo.nC + 10); sh._nR = Math.min(MAXR, geo.nR + 200); buildGeo(); }
+    const c = idxAt(geo.colX, geo.nC, x); const r = idxAt(geo.rowY, geo.nR, y);
+    ch.a = { c, dx: Math.round(x - geo.colX[c]), r, dy: Math.round(y - geo.rowY[r]) };
+  }
+
+  // --- gambar ---
+  function makeChartEl(id) {
+    const el = document.createElement('div'); el.className = 'chart'; el.dataset.id = id;
+    el.innerHTML = '<canvas></canvas>' + ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((h) => '<i class="h" data-h="' + h + '"></i>').join('');
+    return { el, cv: el.firstChild, ch: null };
+  }
+  function drawCharts(v) {
+    const list = S().charts || []; const seen = new Set(); const hw = geo.hw;
+    const pr = [[hw + v.fw, HH + v.fh, v.W - hw - v.fw, v.H - HH - v.fh], [hw, HH + v.fh, v.fw, v.H - HH - v.fh], [hw + v.fw, HH, v.W - hw - v.fw, v.fh], [hw, HH, v.fw, v.fh]];
+    pr.forEach((p, i) => { const s = panes[i].style; s.left = p[0] * zoom + 'px'; s.top = p[1] * zoom + 'px'; s.width = Math.max(0, p[2]) * zoom + 'px'; s.height = Math.max(0, p[3]) * zoom + 'px'; });
+    const dprZ = (window.devicePixelRatio || 1) * zoom;
+    list.forEach((ch, idx) => {
+      if (!ch || !ch.a) return;
+      seen.add(ch.id);
+      let o = chartEls.get(ch.id); if (!o) { o = makeChartEl(ch.id); chartEls.set(ch.id, o); }
+      const pi = (ch.a.r < v.fr ? 2 : 0) + (ch.a.c < v.fc ? 1 : 0);
+      if (o.el.parentNode !== panes[pi]) panes[pi].appendChild(o.el);
+      const p = pr[pi];
+      const x = (Math.min(ch.a.c, geo.nC) < v.fc ? hw + geo.colX[ch.a.c] : hw + geo.colX[Math.min(ch.a.c, geo.nC)] - v.sx) + ch.a.dx - p[0];
+      const y = (Math.min(ch.a.r, geo.nR) < v.fr ? HH + geo.rowY[ch.a.r] : HH + geo.rowY[Math.min(ch.a.r, geo.nR)] - v.sy) + ch.a.dy - p[1];
+      const st = o.el.style;
+      st.transform = 'translate(' + (x * zoom) + 'px,' + (y * zoom) + 'px)'; st.width = ch.w * zoom + 'px'; st.height = ch.h * zoom + 'px'; st.zIndex = idx + 1;
+      o.el.classList.toggle('on', selChart === ch.id);
+      const visible = x + ch.w > 0 && y + ch.h > 0 && x < p[2] && y < p[3];
+      if (visible && (o.ch !== ch || o.gen !== engine.gen || o.w !== ch.w || o.h !== ch.h || o.z !== dprZ)) {
+        try { o.hits = CH.render(o.cv, chartData(ch), ch.w, ch.h, dprZ); } catch (e) { console.error(e); o.hits = []; }
+        o.ch = ch; o.gen = engine.gen; o.w = ch.w; o.h = ch.h; o.z = dprZ;
+      }
+    });
+    for (const [id, o] of chartEls) if (!seen.has(id)) { o.el.remove(); chartEls.delete(id); }
+  }
+  function chartCanvas(ch, scale) {
+    const cv = document.createElement('canvas'); CH.render(cv, chartData(ch), ch.w, ch.h, scale || 2); return cv;
+  }
+
+  // --- pilih / ubah ---
+  function selectChart(id) { if (edit) commitEdit(); selChart = id; chartTip.hidden = true; focusGrid(); requestDraw(); }
+  function deselectChart() { if (selChart) { selChart = null; requestDraw(); } }
+  function deleteChart(id) { pushUndo(); S().charts = (S().charts || []).filter((c) => c.id !== id); if (selChart === id) selChart = null; changed(); toast('Grafik dihapus'); }
+  function duplicateChart(ch) {
+    pushUndo(); const n = JSON.parse(JSON.stringify(ch)); n.id = chartId();
+    S().charts.push(n); setAbs(n, absX(ch) + 24, absY(ch) + 24); selChart = n.id; changed();
+  }
+  function reorderChart(ch, front) { pushUndo(); const l = S().charts.filter((c) => c !== ch); if (front) l.push(ch); else l.unshift(ch); S().charts = l; changed(); }
+  function downloadChart(ch) {
+    chartCanvas(ch, 2).toBlob((b) => { if (b) download(b, (ch.title || 'Grafik').replace(/[\\/:*?"<>|]/g, '-') + '.png'); }, 'image/png');
+  }
+  function mapChartRefs(ch, fn) {
+    const m = (x) => (x ? fn(x) : x);
+    return { ...ch, src: m(ch.src), series: (ch.series || []).map((s) => ({ ...s, tx: m(s.tx), cat: m(s.cat), val: m(s.val) })) };
+  }
+  const viaFormula = (f) => (ref) => { const out = f('=' + ref); return out[0] === '=' ? out.slice(1) : out; };
+
+  chartLayer.addEventListener('pointerdown', (e) => {
+    const el = e.target.closest('.chart'); if (!el) return;
+    const ch = chartById(el.dataset.id); if (!ch) return;
+    e.preventDefault(); e.stopPropagation(); closeMenu(); chartTip.hidden = true;
+    if (edit) commitEdit();
+    const hnd = e.target.closest('.h');
+    if (e.pointerType === 'touch' && selChart !== ch.id) cp = { mode: 'pan', id: ch.id, x: e.clientX, y: e.clientY, sl: scroller.scrollLeft, st: scroller.scrollTop };
+    else {
+      selectChart(ch.id);
+      if (e.button !== 0) return;
+      cp = { mode: hnd ? 'resize' : 'move', h: hnd ? hnd.dataset.h : '', id: ch.id, x: e.clientX, y: e.clientY, ax: absX(ch), ay: absY(ch), w: ch.w, h0: ch.h, snap: snapshot() };
+    }
+    window.addEventListener('pointermove', chartDrag); window.addEventListener('pointerup', chartUp, { once: true });
+  });
+  function chartDrag(e) {
+    if (!cp) return;
+    const dx = (e.clientX - cp.x) / zoom; const dy = (e.clientY - cp.y) / zoom;
+    if (!cp.moved && Math.hypot(e.clientX - cp.x, e.clientY - cp.y) < 3) return;
+    cp.moved = true;
+    if (cp.mode === 'pan') { scroller.scrollLeft = cp.sl - (e.clientX - cp.x); scroller.scrollTop = cp.st - (e.clientY - cp.y); return; }
+    const ch = chartById(cp.id); if (!ch) return;
+    if (cp.mode === 'move') setAbs(ch, cp.ax + dx, cp.ay + dy);
+    else {
+      let x1 = cp.ax; let y1 = cp.ay; let x2 = cp.ax + cp.w; let y2 = cp.ay + cp.h0; const h = cp.h;
+      if (h.includes('w')) x1 = Math.min(x2 - 80, Math.max(0, x1 + dx)); if (h.includes('e')) x2 = Math.max(x1 + 80, x2 + dx);
+      if (h.includes('n')) y1 = Math.min(y2 - 60, Math.max(0, y1 + dy)); if (h.includes('s')) y2 = Math.max(y1 + 60, y2 + dy);
+      ch.w = Math.round(x2 - x1); ch.h = Math.round(y2 - y1); setAbs(ch, x1, y1);
+    }
+    requestDraw();
+  }
+  function chartUp() {
+    window.removeEventListener('pointermove', chartDrag);
+    const p = cp; cp = null; if (!p) return;
+    if (p.mode === 'pan') { if (!p.moved) selectChart(p.id); return; }
+    if (p.moved) { undoStack.push(p.snap); redoStack.length = 0; dirty = true; scheduleSave(); requestDraw(); }
+  }
+  chartLayer.addEventListener('dblclick', (e) => { const el = e.target.closest('.chart'); const ch = el && chartById(el.dataset.id); if (ch) { e.preventDefault(); chartDialog(ch); } });
+  chartLayer.addEventListener('contextmenu', (e) => {
+    const el = e.target.closest('.chart'); const ch = el && chartById(el.dataset.id); if (!ch) return;
+    e.preventDefault(); selectChart(ch.id);
+    openMenu([['Edit grafik…', () => chartDialog(ch), false, 'Enter'], ['Duplikat', () => duplicateChart(ch)], ['Unduh sebagai gambar (PNG)', () => downloadChart(ch)], '-',
+      ['Bawa ke depan', () => reorderChart(ch, true)], ['Kirim ke belakang', () => reorderChart(ch, false)], '-', ['Hapus grafik', () => deleteChart(ch.id), false, 'Delete']], e.clientX, e.clientY);
+  });
+  chartLayer.addEventListener('pointermove', (e) => {
+    if (cp || pointer || e.pointerType !== 'mouse') return;
+    const el = e.target.closest('.chart'); const o = el && chartEls.get(el.dataset.id);
+    if (!o || !o.hits || e.target.closest('.h')) { chartTip.hidden = true; return; }
+    const rc = el.getBoundingClientRect(); const h = CH.hitTest(o.hits, (e.clientX - rc.left) / zoom, (e.clientY - rc.top) / zoom);
+    if (!h) { chartTip.hidden = true; return; }
+    chartTip.textContent = h.t; chartTip.hidden = false;
+    const tw = chartTip.offsetWidth; chartTip.style.left = Math.min(innerWidth - tw - 6, e.clientX + 14) + 'px'; chartTip.style.top = Math.max(4, e.clientY - 34) + 'px';
+  });
+  chartLayer.addEventListener('pointerleave', () => { chartTip.hidden = true; }, true);
+  chartLayer.addEventListener('wheel', (e) => {
+    if (!e.target.closest('.chart')) return;
+    e.preventDefault();
+    if (e.ctrlKey) { setZoom(Math.round((zoom * (e.deltaY < 0 ? 1.1 : 0.9)) * 20) / 20); return; }
+    const k = e.deltaMode === 1 ? 20 : 1;
+    scroller.scrollTop += e.deltaY * k; scroller.scrollLeft += (e.deltaX || 0) * k;
+  }, { passive: false });
+
+  // --- dialog sisip / edit ---
+  function chartDialog(ch) {
+    if (edit) commitEdit();
+    const isNew = !ch; const homeSi = si; const sheetName = S().name;
+    const f = ch ? { type: ch.type || 'col', title: ch.title || '', legend: ch.legend || 'auto', labels: !!ch.labels, byRow: !!ch.byRow } : { type: 'col', title: '', legend: 'auto', labels: false, byRow: false };
+    let srcText = ''; let place = null;
+    const showRef = (ref) => { if (splitAreas(ref).length > 1) return splitAreas(ref).map(showRef).join(', '); const g = readRef(ref, homeSi); if (!g) return ref ? String(ref) : ''; return (g.si !== homeSi ? FX.quoteSheet(wb.sheets[g.si].name) + '!' : '') + FX.rangeAddr(g.r1, g.c1, g.r2, g.c2); };
+    if (isNew) {
+      const sr = selRange(); let r = effRange(sr);
+      if (r.r1 === r.r2 && r.c1 === r.c2) {
+        r = currentRegion(sr.r1, sr.c1);
+        // buang baris "Total" di bawah (sel kategorinya kosong)
+        if (r.r2 > r.r1 + 1 && !hasContent(getCell(S(), r.r2, r.c1))) { let tot = false; for (let c = r.c1; c <= r.c2; c++) { const v = engine.value(si, r.r2, c); if (typeof v === 'string' && /^(total|jumlah|grand total|sub ?total)\b/i.test(v.trim())) tot = true; } if (tot) r = { ...r, r2: r.r2 - 1 }; }
+      }
+      if (r.r1 === r.r2 && r.c1 === r.c2 && !hasContent(getCell(S(), r.r1, r.c1))) return toast('Pilih dulu data yang mau dibuat grafik, mis. kolom nama + kolom angka', 4000);
+      const g = { si, ...r }; const res = seriesFromRange(g, null, 'col');
+      f.byRow = res.byRow; srcText = FX.rangeAddr(r.r1, r.c1, r.r2, r.c2); place = r;
+      if (res.dateCats && (res.byRow ? r.c2 - r.c1 : r.r2 - r.r1) > 10) f.type = 'line';
+      if (res.series.length === 1 && res.series[0].tx) { const gn = readRef(res.series[0].tx, si); if (gn) f.title = cText(gn.si, gn.r1, gn.c1); }
+    } else srcText = ch.src ? showRef(ch.src) : '';
+    const types = CH.TYPES.map((t) => '<button type="button" data-t="' + t.id + '" title="' + esc(t.nama) + '"><svg viewBox="0 0 24 24">' + CH.ICONS[t.id] + '</svg><span>' + esc(t.nama) + '</span></button>').join('');
+    modal('<h2>' + (isNew ? 'Sisipkan grafik' : 'Edit grafik') + '</h2><div class="ch-types">' + types + '</div><canvas class="ch-prev" id="chPrev"></canvas>' +
+      '<label for="chTitle">Judul</label><input type="text" id="chTitle" maxlength="120" placeholder="(tanpa judul)">' +
+      '<label for="chSrc">Data</label><div class="ch-row"><input type="text" id="chSrc" placeholder="' + (!isNew && !ch.src ? 'Dari file (' + (ch.series || []).length + ' seri) — isi untuk mengganti' : 'mis. A1:C7') + '"><button type="button" class="btn" data-x="pick" title="Pilih sel di lembar, lalu klik ini">Pakai pilihan</button></div>' +
+      '<div class="ch-grid2"><div><label for="chBy">Seri diambil dari</label><select id="chBy"><option value="c">Kolom</option><option value="r">Baris</option></select></div><div><label for="chLeg">Legenda</label><select id="chLeg"><option value="auto">Otomatis</option><option value="b">Bawah</option><option value="r">Kanan</option><option value="t">Atas</option><option value="none">Sembunyikan</option></select></div></div>' +
+      '<label class="check"><input type="checkbox" id="chLbl"> Tampilkan angka di grafik</label><p class="ch-note" id="chNote"></p>' +
+      '<div class="row"><button class="btn" data-x="no">Batal</button><button class="btn primary" data-x="ok">' + (isNew ? 'Sisipkan' : 'Simpan') + '</button></div>', true);
+    const M = $('modal');
+    $('chTitle').value = f.title; $('chSrc').value = srcText; $('chBy').value = f.byRow ? 'r' : 'c'; $('chLeg').value = f.legend; $('chLbl').checked = f.labels;
+    let titleTouched = !isNew;
+    const build = () => {
+      const out = { id: ch ? ch.id : 'preview', type: f.type, title: $('chTitle').value.trim(), legend: $('chLeg').value, labels: $('chLbl').checked, byRow: $('chBy').value === 'r', colors: ch ? ch.colors : null, ptColors: ch ? ch.ptColors : null };
+      const txt = $('chSrc').value.trim(); let note = '';
+      const parts = splitAreas(txt);
+      if (parts.length > 1) {
+        const gs = parts.map((p) => readRef(p, homeSi));
+        if (gs.some((x) => !x)) { note = 'Alamat data tidak dikenal. Contoh: B1:B6, F1:F6'; out.series = []; out.src = null; }
+        else { const res = seriesFromAreas(gs, out.type); out.series = res.series; out.src = gs.map((g) => absRef(wb.sheets[g.si].name, g.r1, g.c1, g.r2, g.c2)).join(','); if (!res.series.length) note = 'Tidak ada kolom angka di data ini.'; if (ch && ch.src !== out.src) { out.colors = null; out.ptColors = null; } }
+      } else if (txt) {
+        const g = readRef(txt, homeSi);
+        if (!g) { note = 'Alamat data tidak dikenal. Contoh: A1:C7 atau Sheet2!B2:D10'; out.series = ch && !ch.src ? ch.series : []; out.src = ch ? ch.src : null; }
+        else {
+          const res = seriesFromRange(g, out.byRow, out.type); out.series = res.series; out.src = absRef(wb.sheets[g.si].name, g.r1, g.c1, g.r2, g.c2);
+          if (!res.series.length) note = 'Tidak ada angka di rentang ini. Pilih kolom/baris yang berisi angka.';
+          if (ch && ch.src !== out.src) { out.colors = null; out.ptColors = null; }
+        }
+      } else { out.series = ch ? ch.series : []; out.src = ch ? ch.src : null; if (isNew) note = 'Isi alamat data dulu.'; }
+      if (CH.isPie(out.type) && out.series.length > 1) note = 'Grafik pai hanya memakai seri pertama (' + (chartData({ series: out.series.slice(0, 1) }).series[0].name || 'Seri 1') + ').';
+      return { out, note };
+    };
+    const refresh = () => {
+      M.querySelectorAll('.ch-types button').forEach((b) => b.classList.toggle('on', b.dataset.t === f.type));
+      const { out, note } = build(); $('chNote').textContent = note;
+      if (!titleTouched && isNew && out.series.length === 1 && out.series[0].tx) { const gn = readRef(out.series[0].tx, homeSi); if (gn) { $('chTitle').value = cText(gn.si, gn.r1, gn.c1); out.title = $('chTitle').value; } }
+      const cv = $('chPrev'); const w = cv.clientWidth || 340; const h = cv.clientHeight || 200;
+      CH.render(cv, chartData(out), w, h, window.devicePixelRatio || 1);
+    };
+    M.querySelector('.ch-types').onclick = (e) => { const b = e.target.closest('[data-t]'); if (!b) return; f.type = b.dataset.t; refresh(); };
+    $('chTitle').oninput = () => { titleTouched = true; refresh(); };
+    ['chSrc', 'chBy', 'chLeg', 'chLbl'].forEach((id) => { $(id).oninput = refresh; $(id).onchange = refresh; });
+    M.onclick = (e) => {
+      const b = e.target.closest('[data-x]'); if (!b) return;
+      if (b.dataset.x === 'pick') { const g = effRange(selRange()); $('chSrc').value = (si !== homeSi ? FX.quoteSheet(S().name) + '!' : '') + FX.rangeAddr(g.r1, g.c1, g.r2, g.c2); refresh(); return; }
+      if (b.dataset.x === 'no') { closeModal(); return; }
+      const { out } = build();
+      if (!out.series.length) { $('chNote').textContent = 'Belum ada data angka untuk grafik ini.'; return; }
+      closeModal();
+      if (si !== homeSi) switchSheet(homeSi);
+      pushUndo();
+      const sh = S(); if (!sh.charts) sh.charts = [];
+      if (isNew) {
+        out.id = chartId(); out.w = 480; out.h = 288;
+        const v = vp(); const g = place;
+        const L = v.sx + v.fw; const R = v.sx + v.W - geo.hw; const T = v.sy + v.fh;
+        let x = geo.colX[Math.min(g.c2 + 1, geo.nC)] + 24; let y = geo.rowY[g.r1];
+        if (x + out.w > R) { x = geo.colX[g.c1] + 8; y = geo.rowY[Math.min(g.r2 + 1, geo.nR)] + 24; } // tidak muat di kanan → di bawah data
+        if (x < L) x = L + 16; if (y < T) y = T + 10;
+        setAbs(out, x, y); sh.charts.push(out);
+        const B = v.sy + v.H - HH;
+        if (y + out.h > B) scroller.scrollTop = Math.max(0, (y + out.h - (v.H - HH) + 20)) * zoom;
+        if (x + out.w > R && out.w < R - L) scroller.scrollLeft = Math.max(0, (x + out.w - (v.W - geo.hw) + 20)) * zoom;
+      } else { out.a = { ...ch.a }; out.w = ch.w; out.h = ch.h; sh.charts = sh.charts.map((c) => (c.id === ch.id ? out : c)); }
+      selChart = out.id; changed();
+      toast(isNew ? 'Grafik disisipkan. Seret untuk memindah, tarik sudutnya untuk mengubah ukuran.' : 'Grafik diperbarui', isNew ? 4000 : 2000);
+    };
+    refresh();
+  }
+
   // ================= mouse / sentuh =================
   const isTouch = matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches;
   let lastTap = { t: 0, r: -1, c: -1 };
@@ -1600,6 +1933,7 @@
     scroller.className = 'scroller' + (rz ? (rz.axis === 'c' ? ' resize-col' : ' resize-row') : fillHandleHit(h) ? ' fill-cursor' : h.zone === 'cell' ? ' cell-cursor' : '');
   });
   scroller.addEventListener('pointerdown', (e) => {
+    deselectChart();
     if (e.pointerType === 'touch') { pointer = { mode: 'touch', x: e.clientX, y: e.clientY, t: Date.now() }; return; }
     if (e.button !== 0) return;
     closeMenu();
@@ -1745,6 +2079,7 @@
 
   // ================= keyboard =================
   editor.addEventListener('input', () => {
+    if (selChart) deselectChart();
     if (!edit) { const t = editor.value; startEdit(t, 'enter'); return; }
     edit.pointRef = null; edit.pointing = false;
     setEditText(editor.value, 'cell');
@@ -1800,6 +2135,16 @@
     const ctrl = e.ctrlKey || e.metaKey; const k = e.key;
     if (!menuEl.hidden && k === 'Escape') { closeMenu(); return; }
     const nav = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[k];
+    if (selChart) {
+      const ch = chartById(selChart);
+      if (!ch) selChart = null;
+      else {
+        if (k === 'Delete' || k === 'Backspace') { e.preventDefault(); deleteChart(ch.id); return; }
+        if (k === 'Escape') { e.preventDefault(); deselectChart(); return; }
+        if (k === 'Enter') { e.preventDefault(); chartDialog(ch); return; }
+        if (nav && !ctrl) { e.preventDefault(); pushUndo(); const st = e.shiftKey ? 10 : 1; setAbs(ch, absX(ch) + nav[1] * st, absY(ch) + nav[0] * st); dirty = true; scheduleSave(); requestDraw(); return; }
+      }
+    }
     if (nav) {
       e.preventDefault();
       if (ctrl) { const [r, c] = jumpEdge(e.shiftKey ? sel.er : sel.ar, e.shiftKey ? sel.ec : sel.ac, nav[0], nav[1]); if (e.shiftKey) { sel.er = r; sel.ec = c; grow(r, c); scrollIntoView(r, c); selChanged(); } else setActive(r, c); }
@@ -1880,7 +2225,7 @@
       v: 1, name: wb.name, active: si, styles: wb.styles,
       sheets: wb.sheets.map((s, i) => ({
         name: s.name, cells: [...s.cells].map(([k, c]) => [k, c.cv !== undefined && typeof c.cv === 'object' ? { ...c, cv: undefined } : c]), colW: s.colW, rowH: s.rowH, colHidden: s.colHidden, rowHidden: s.rowHidden, rowUser: s.rowUser,
-        merges: s.merges, freeze: s.freeze, defW: s.defW, defH: s.defH, filter: s.filter, fh: s.fh, hidden: s.hidden, sel: i === si ? sel : s._sel,
+        merges: s.merges, freeze: s.freeze, defW: s.defW, defH: s.defH, filter: s.filter, fh: s.fh, hidden: s.hidden, charts: s.charts || [], sel: i === si ? sel : s._sel,
       })),
     };
   }
@@ -1912,7 +2257,7 @@
     $('docName').value = wb.name;
     si = Math.min(wb.active, wb.sheets.length - 1);
     sel = S()._sel ? { ...S()._sel } : { ar: 0, ac: 0, er: 0, ec: 0 };
-    undoStack.length = 0; redoStack.length = 0; clip = null;
+    undoStack.length = 0; redoStack.length = 0; clip = null; selChart = null;
     engine.invalidate(); buildGeo(); scroller.scrollTop = 0; scroller.scrollLeft = 0;
     renderTabs(); requestDraw(); updateUI();
     document.title = wb.name + ' — Amajing Sheet';
@@ -1921,7 +2266,7 @@
     wb = nwb; rebuildStyleIdx(); docId = uid(); fileHandle = handle || null;
     wb.name = name; $('docName').value = name; document.title = name + ' — Amajing Sheet';
     si = Math.min(wb.active || 0, wb.sheets.length - 1); sel = { ar: 0, ac: 0, er: 0, ec: 0 };
-    undoStack.length = 0; redoStack.length = 0; clip = null;
+    undoStack.length = 0; redoStack.length = 0; clip = null; selChart = null;
     engine.invalidate(); buildGeo(); scroller.scrollTop = 0; scroller.scrollLeft = 0;
     renderTabs(); requestDraw(); updateUI(); scheduleSave();
   }
@@ -1980,11 +2325,13 @@
     toast('Membuka ' + file.name + '…', 60000);
     try {
       await saveNow();
-      const nwb = { name, sheets: [], styles: [{}], active: 0 };
+      const nwb = { name, sheets: [], styles: [{}], active: 0 }; let lost = 0;
       const idx = new Map();
       if (/\.(xlsx|xlsm)$/i.test(file.name) || file.type.includes('spreadsheetml')) {
         const res = await XL.readXlsx(await file.arrayBuffer(), (st) => internIn(nwb, idx, st));
         nwb.sheets = res.sheets.map(normSheet); nwb.active = res.active;
+        nwb.sheets.forEach((s) => { s.charts = (s.charts || []).map((c) => ({ legend: 'auto', ...c, id: chartId() })); });
+        lost = res.sheets.reduce((a, s) => a + (s.lost || 0), 0);
       } else if (/\.xls$/i.test(file.name)) {
         throw new Error('File .xls (Excel lama) belum bisa dibuka. Di Excel, pilih Simpan Sebagai → .xlsx dulu.');
       } else {
@@ -1998,7 +2345,8 @@
       // sesuaikan lebar kolom untuk CSV
       if (!/\.(xlsx|xlsm)$/i.test(file.name)) { const b = engine.bounds(0); for (let c = 0; c <= Math.min(b.c, 60); c++) autoFitCol(c); buildGeo(); requestDraw(); }
       const cellsN = wb.sheets.reduce((a, s) => a + s.cells.size, 0);
-      toast('Terbuka: ' + file.name + ' (' + wb.sheets.length + ' sheet, ' + cellsN.toLocaleString('id-ID') + ' sel)');
+      const chN = wb.sheets.reduce((a, s) => a + (s.charts || []).length, 0);
+      toast('Terbuka: ' + file.name + ' (' + wb.sheets.length + ' sheet, ' + cellsN.toLocaleString('id-ID') + ' sel' + (chN ? ', ' + chN + ' grafik' : '') + ')' + (lost ? '. Perhatian: ' + lost + ' gambar/bentuk di file ini tidak didukung dan tidak ikut tersimpan.' : ''), lost ? 9000 : 3000);
     } catch (e) {
       console.error(e); toast('Gagal membuka: ' + (e.message || e), 6000);
     }
@@ -2008,7 +2356,7 @@
   }
   async function buildXlsx() {
     if (edit) commitEdit();
-    return XL.writeXlsx({ sheets: wb.sheets, styles: wb.styles, active: si }, (s, r, c) => engine.value(s, r, c));
+    return XL.writeXlsx({ sheets: wb.sheets, styles: wb.styles, active: si }, (s, r, c) => engine.value(s, r, c), { chartData: (s, ch) => chartData(ch, true) });
   }
   const XLSX_TYPE = { description: 'Buku kerja Excel', accept: { 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'] } };
   async function saveXlsx(saveAs) {
@@ -2070,7 +2418,8 @@
       html += '</tr>';
     }
     html += '</table>';
-    const doc = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(wb.name + ' - ' + sh.name) + '</title><style>@page{margin:12mm} body{font-family:Calibri,"Segoe UI",Arial,sans-serif;font-size:11pt;margin:0} table{border-collapse:collapse;table-layout:fixed} td{padding:1px 4px;white-space:nowrap;overflow:hidden;vertical-align:bottom;border:0.5px solid #e3e6ea}</style></head><body>' + html + '</body></html>';
+    for (const ch of sh.charts || []) { try { html += '<div class="pc"><img src="' + chartCanvas(ch, 2).toDataURL('image/png') + '" style="width:' + ch.w + 'px;height:' + ch.h + 'px"></div>'; } catch (er) { /* abaikan */ } }
+    const doc = '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + esc(wb.name + ' - ' + sh.name) + '</title><style>@page{margin:12mm} body{font-family:Calibri,"Segoe UI",Arial,sans-serif;font-size:11pt;margin:0} table{border-collapse:collapse;table-layout:fixed} .pc{page-break-inside:avoid;margin-top:14px} td{padding:1px 4px;white-space:nowrap;overflow:hidden;vertical-align:bottom;border:0.5px solid #e3e6ea}</style></head><body>' + html + '</body></html>';
     let fr = $('printFrame');
     if (!fr) { fr = document.createElement('iframe'); fr.id = 'printFrame'; fr.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0'; document.body.appendChild(fr); }
     fr.srcdoc = doc;
@@ -2135,7 +2484,7 @@
     text: (ref) => { const t = FX.tokenize(ref)[0]; const s = t.sheet ? engine.api.findSheet(t.sheet) : si; return SF.formatValue(engine.value(s, t.r1, t.c1), styleOf(getCell(wb.sheets[s], t.r1, t.c1)).nf).t; },
     box: (ref) => { const t = FX.tokenize(ref)[0]; const v = vp(); const g = gridWrap.getBoundingClientRect(); const rc = cellRect(t.r1, t.c1, v); return { x: g.left + rc.x * zoom, y: g.top + rc.y * zoom, w: rc.w * zoom, h: rc.h * zoom, vw: innerWidth }; },
     select: (ref) => { const t = FX.tokenize(ref)[0]; setActive(t.r1, t.c1); sel.er = t.r2; sel.ec = t.c2; selChanged(); },
-    buildXlsx, openFile, undo, redo, sortCmd, toggleFilter, insertRows, deleteRows, insertCols, deleteCols, doFill, toggleMerge, copySel, pasteInternal, pasteText, applyFilter, autoSum, loadDemo, setFreeze, switchSheet, addSheet, renameSheet, get edit() { return edit; }, get clip() { return clip; }, startEdit, commitEdit, editKey: (k) => editKey(k, editor),
+    chartDialog, selectChart, chartData, get selChart() { return selChart; }, buildXlsx, openFile, undo, redo, sortCmd, toggleFilter, insertRows, deleteRows, insertCols, deleteCols, doFill, toggleMerge, copySel, pasteInternal, pasteText, applyFilter, autoSum, loadDemo, setFreeze, switchSheet, addSheet, renameSheet, get edit() { return edit; }, get clip() { return clip; }, startEdit, commitEdit, editKey: (k) => editKey(k, editor),
   };
   init();
 })();
