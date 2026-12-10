@@ -1,5 +1,5 @@
 // Amajing Sheet service worker — ganti CACHE_NAME setiap rilis
-const CACHE_NAME = 'amajing-sheet-v3';
+const CACHE_NAME = 'amajing-sheet-v4';
 const SHELL = [
   './', './index.html', './style.css', './manifest.json',
   './js/format.js', './js/formula.js', './js/xlsx.js', './js/chart.js', './js/i18n.js', './js/app.js',

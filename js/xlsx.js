@@ -178,7 +178,7 @@
     }
 
     // gaya
-    const xfStyle = []; const xfNf = [];
+    const xfStyle = []; const xfNf = []; let dxfs = [];
     const stRel = Object.values(wbRels).find((r) => /styles$/.test(r.type));
     const stXml = stRel ? await z.text(stRel.target) : await z.text('xl/styles.xml');
     if (stXml) {
@@ -209,6 +209,12 @@
           if (e && e.getAttribute('style') && e.getAttribute('style') !== 'none') o[k] = /medium|thick|double/.test(e.getAttribute('style')) ? 2 : 1;
         }
         return Object.keys(o).length ? o : null;
+      });
+      dxfs = kids(all(sd, 'dxfs')[0], 'dxf').map((d) => {
+        const o = {}; const fo = kid(d, 'font');
+        if (fo) { const b = kid(fo, 'b'); if (b && b.getAttribute('val') !== '0') o.b = 1; const c = colorOf(kid(fo, 'color'), theme); if (c) o.fc = c; }
+        const p = kid(kid(d, 'fill'), 'patternFill'); if (p) { const c = colorOf(kid(p, 'bgColor'), theme) || colorOf(kid(p, 'fgColor'), theme); if (c) o.bg = c; }
+        return o;
       });
       const xfs = kids(all(sd, 'cellXfs')[0], 'xf');
       xfs.forEach((x, idx) => {
@@ -244,6 +250,8 @@
       const sh = parseSheet(xml, name, sst, xfStyle, date1904, xfNf);
       sheets.push(sh);
       if (se.getAttribute('state') === 'hidden' || se.getAttribute('state') === 'veryHidden') sh.hidden = true;
+      try { readRules(sh, dxfs, theme); } catch (e) { console.warn('Aturan tidak terbaca', e); } delete sh._doc;
+      try { await readNotes(z, rel.target, sh); } catch (e) { console.warn('Catatan tidak terbaca', e); }
       try { await readDrawings(z, rel.target, sh, theme); } catch (e) { console.warn('Grafik tidak terbaca', e); sh.lost = (sh.lost || 0) + 1; }
     }
     if (!sheets.length) throw new Error('Tidak ada sheet yang bisa dibaca di file ini.');
@@ -320,9 +328,70 @@
       const ref = m.getAttribute('ref'); const mm = ref && ref.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i);
       if (mm) sh.merges.push({ r1: +mm[2] - 1, c1: FX.colIndex(mm[1]), r2: +mm[4] - 1, c2: FX.colIndex(mm[3]) });
     }
+    sh._doc = doc;
     return sh;
   }
   const isErrObj = (v) => v && typeof v === 'object' && v.code;
+
+  // ================= format bersyarat, validasi, catatan: baca =================
+  function sqrefRanges(s) {
+    const out = [];
+    for (const p of String(s || '').replace(/\$/g, '').trim().split(/\s+/)) {
+      const m = /^([A-Z]{1,3})(\d+)(?::([A-Z]{1,3})(\d+))?$/i.exec(p); if (!m) continue;
+      const r1 = +m[2] - 1; const c1 = FX.colIndex(m[1].toUpperCase()); const r2 = m[3] ? +m[4] - 1 : r1; const c2 = m[3] ? FX.colIndex(m[3].toUpperCase()) : c1;
+      out.push({ r1: Math.min(r1, r2), c1: Math.min(c1, c2), r2: Math.max(r1, r2), c2: Math.max(c1, c2) });
+    }
+    return out;
+  }
+  const OPS = { greaterThan: 'gt', lessThan: 'lt', greaterThanOrEqual: 'ge', lessThanOrEqual: 'le', equal: 'eq', notEqual: 'ne', between: 'between', notBetween: 'notBetween' };
+  const unq = (f) => { f = String(f || '').trim(); return /^".*"$/.test(f) ? f.slice(1, -1).replace(/""/g, '"') : f; };
+  function readRules(sh, dxfs, theme) {
+    const doc = sh._doc; if (!doc) return;
+    const rules = [];
+    for (const cf of all(doc, 'conditionalFormatting')) {
+      if (cf.parentNode && cf.parentNode.localName !== 'worksheet') continue; // lewati versi x14
+      const ranges = sqrefRanges(cf.getAttribute('sqref')); if (!ranges.length) continue;
+      for (const r of kids(cf, 'cfRule')) {
+        const t = r.getAttribute('type'); const pr = +(r.getAttribute('priority') || 999);
+        const fmt = dxfs[+(r.getAttribute('dxfId') || -1)] || null; const fx = kids(r, 'formula').map((e) => e.textContent);
+        let rule = null;
+        if (t === 'cellIs' && OPS[r.getAttribute('operator')]) rule = { type: OPS[r.getAttribute('operator')], v1: unq(fx[0]), v2: unq(fx[1]) };
+        else if (t === 'containsText' && r.getAttribute('text') != null) rule = { type: 'text', v1: r.getAttribute('text') };
+        else if (t === 'duplicateValues') rule = { type: 'dup' };
+        else if (t === 'uniqueValues') rule = { type: 'uniq' };
+        else if (t === 'top10') rule = { type: r.getAttribute('bottom') === '1' ? 'bottom' : 'top', v1: r.getAttribute('rank') || '10', pct: r.getAttribute('percent') === '1' ? 1 : undefined };
+        else if (t === 'aboveAverage') rule = { type: r.getAttribute('aboveAverage') === '0' ? 'below' : 'above' };
+        else if (t === 'colorScale') { const cols = all(r, 'color').map((c) => colorOf(c, theme)).filter(Boolean); if (cols.length >= 2) rule = { type: 'scale', colors: cols.slice(0, 3) }; }
+        else if (t === 'dataBar') { const c = colorOf(all(r, 'color')[0], theme); rule = { type: 'bar', color: c || '#638EC6' }; }
+        if (!rule) continue;
+        if (!/^(scale|bar)$/.test(rule.type)) { if (!fmt || !Object.keys(fmt).length) continue; rule.fmt = { ...fmt }; }
+        rule.ranges = ranges; rule._p = pr; rules.push(rule);
+      }
+    }
+    rules.sort((a, b) => a._p - b._p); rules.forEach((r) => { delete r._p; if (r.pct === undefined) delete r.pct; });
+    if (rules.length) sh.cf = rules;
+    const dv = [];
+    for (const d of all(doc, 'dataValidation')) {
+      if (d.getAttribute('type') !== 'list') continue;
+      const ranges = sqrefRanges(d.getAttribute('sqref')); const f1 = (kid(d, 'formula1') || all(d, 'f')[0] || {}).textContent; if (!ranges.length || !f1) continue;
+      const o = { ranges, strict: d.getAttribute('showErrorMessage') === '1' && d.getAttribute('errorStyle') !== 'warning' && d.getAttribute('errorStyle') !== 'information' };
+      if (/^".*"$/.test(f1.trim())) o.list = unq(f1).split(',').map((x) => x.trim()).filter(Boolean); else o.src = f1.trim().replace(/^=/, '');
+      dv.push(o);
+    }
+    if (dv.length) sh.dv = dv;
+  }
+  async function readNotes(z, sheetPath, sh) {
+    const srels = await rels(z, sheetPath);
+    const cr = Object.values(srels).find((r) => /\/comments$/.test(r.type)); if (!cr) return;
+    const x = await z.text(cr.target); if (!x) return;
+    const notes = {};
+    for (const c of all(xmlParse(x), 'comment')) {
+      const m = /^([A-Z]{1,3})(\d+)$/i.exec(c.getAttribute('ref') || ''); if (!m) continue;
+      const tx = all(c, 't').map((t) => t.textContent).join('').replace(/\r\n?/g, '\n').trim(); if (!tx) continue;
+      notes[KEY(+m[2] - 1, FX.colIndex(m[1].toUpperCase()))] = tx;
+    }
+    if (Object.keys(notes).length) sh.notes = notes;
+  }
 
   // ================= GRAFIK: baca =================
   const EMU = 9525;
@@ -473,6 +542,7 @@
   async function writeXlsx(wb, valueOf, opt) {
     opt = opt || {};
     const drawings = []; let chartNo = 0; let mediaNo = 0; const mediaExt = new Set();
+    const sRels = wb.sheets.map(() => []); const dxfs = []; let noteNo = 0; const noteFiles = [];
     const styles = wb.styles;
     const fonts = ['<font><sz val="11"/><name val="Calibri"/><family val="2"/></font>']; const fontIdx = new Map([[fonts[0], 0]]);
     const fills = ['<fill><patternFill patternType="none"/></fill>', '<fill><patternFill patternType="gray125"/></fill>']; const fillIdx = new Map();
@@ -573,6 +643,30 @@
       out += '<sheetData>' + x + '</sheetData>';
       if (sh.filter) out += '<autoFilter ref="' + FX.rangeAddr(sh.filter.r, sh.filter.c1, Math.max(sh.filter.r, sh.filter.r2 || maxR), sh.filter.c2) + '"/>';
       if (sh.merges && sh.merges.length) out += '<mergeCells count="' + sh.merges.length + '">' + sh.merges.map((m) => '<mergeCell ref="' + FX.rangeAddr(m.r1, m.c1, m.r2, m.c2) + '"/>').join('') + '</mergeCells>';
+      const sq = (ranges) => ranges.map((g) => FX.rangeAddr(Math.min(g.r1, 1048575), Math.min(g.c1, 16383), Math.min(g.r2, 1048575), Math.min(g.c2, 16383))).join(' ');
+      (sh.cf || []).forEach((rule, i) => {
+        if (!rule.ranges || !rule.ranges.length) return;
+        const pr = ' priority="' + (i + 1) + '"'; let body = '';
+        const dx = () => { const f = rule.fmt || {}; dxfs.push('<dxf>' + (f.b || f.fc ? '<font>' + (f.b ? '<b/>' : '') + (f.fc ? '<color rgb="FF' + f.fc.replace('#', '').toUpperCase() + '"/>' : '') + '</font>' : '') + (f.bg ? '<fill><patternFill patternType="solid"><bgColor rgb="FF' + f.bg.replace('#', '').toUpperCase() + '"/></patternFill></fill>' : '') + '</dxf>'); return ' dxfId="' + (dxfs.length - 1) + '"'; };
+        const fv = (v) => { const s2 = String(v == null ? '' : v).trim(); return '<formula>' + esc(s2 !== '' && !isNaN(+s2.replace(',', '.')) ? String(+s2.replace(',', '.')) : '"' + s2.replace(/"/g, '""') + '"') + '</formula>'; };
+        const rgb = (c) => '<color rgb="FF' + String(c).replace('#', '').toUpperCase() + '"/>';
+        const t = rule.type; const OP = { gt: 'greaterThan', lt: 'lessThan', ge: 'greaterThanOrEqual', le: 'lessThanOrEqual', eq: 'equal', ne: 'notEqual', between: 'between', notBetween: 'notBetween' };
+        if (OP[t]) body = '<cfRule type="cellIs"' + dx() + pr + ' operator="' + OP[t] + '">' + fv(rule.v1) + (t === 'between' || t === 'notBetween' ? fv(rule.v2) : '') + '</cfRule>';
+        else if (t === 'text') { const g = rule.ranges[0]; body = '<cfRule type="containsText"' + dx() + pr + ' operator="containsText" text="' + esc(rule.v1) + '"><formula>' + esc('NOT(ISERROR(SEARCH("' + String(rule.v1).replace(/"/g, '""') + '",' + FX.addr(g.r1, g.c1) + ')))') + '</formula></cfRule>'; }
+        else if (t === 'dup' || t === 'uniq') body = '<cfRule type="' + (t === 'dup' ? 'duplicateValues' : 'uniqueValues') + '"' + dx() + pr + '/>';
+        else if (t === 'top' || t === 'bottom') body = '<cfRule type="top10"' + dx() + pr + ' rank="' + (parseInt(rule.v1, 10) || 10) + '"' + (rule.pct ? ' percent="1"' : '') + (t === 'bottom' ? ' bottom="1"' : '') + '/>';
+        else if (t === 'above' || t === 'below') body = '<cfRule type="aboveAverage"' + dx() + pr + (t === 'below' ? ' aboveAverage="0"' : '') + '/>';
+        else if (t === 'scale') { const cs = rule.colors || []; body = '<cfRule type="colorScale"' + pr + '><colorScale><cfvo type="min"/>' + (cs.length >= 3 ? '<cfvo type="percentile" val="50"/>' : '') + '<cfvo type="max"/>' + cs.map(rgb).join('') + '</colorScale></cfRule>'; }
+        else if (t === 'bar') body = '<cfRule type="dataBar"' + pr + '><dataBar><cfvo type="min"/><cfvo type="max"/>' + rgb(rule.color || '#638EC6') + '</dataBar></cfRule>';
+        if (body) out += '<conditionalFormatting sqref="' + sq(rule.ranges) + '">' + body + '</conditionalFormatting>';
+      });
+      const dvs = (sh.dv || []).filter((d) => d.ranges && d.ranges.length && (d.src || (d.list && d.list.length)));
+      if (dvs.length) {
+        out += '<dataValidations count="' + dvs.length + '">' + dvs.map((d) => {
+          let f1 = d.src ? d.src : '"' + d.list.map((x) => String(x).replace(/\s*,\s*/g, ' ').replace(/"/g, '""')).join(',').slice(0, 255) + '"';
+          return '<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="' + (d.strict === false ? '0' : '1') + '" sqref="' + sq(d.ranges) + '"><formula1>' + esc(f1) + '</formula1></dataValidation>';
+        }).join('') + '</dataValidations>';
+      }
       out += '<pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>';
       const chs = (sh.charts || []).filter((ch) => ch && ch.a);
       if (chs.length) {
@@ -586,19 +680,30 @@
             items.push({ pic: true, media: 'image' + mediaNo + '.' + ext, bytes, anchor: picAnchorXml(sh, ch, items.length + 1, mediaNo) });
           } else if (opt.chartData) { chartNo++; items.push({ no: chartNo, xml: chartXml(ch, opt.chartData(si, ch)), anchor: anchorXml(sh, ch, items.length + 1, chartNo) }); }
         });
-        if (items.length) { drawings.push({ si, dn, items }); out += '<drawing r:id="rId1"/>'; }
+        if (items.length) { drawings.push({ si, dn, items }); const rid = 'rId' + (sRels[si].length + 1); sRels[si].push('<Relationship Id="' + rid + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing' + dn + '.xml"/>'); out += '<drawing r:id="' + rid + '"/>'; }
+      }
+      const nks = Object.keys(sh.notes || {}).filter((k) => sh.notes[k]);
+      if (nks.length) {
+        noteNo++; const nn = noteNo; const r1 = 'rId' + (sRels[si].length + 1); const r2 = 'rId' + (sRels[si].length + 2);
+        sRels[si].push('<Relationship Id="' + r1 + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/vmlDrawing" Target="../drawings/vmlDrawing' + nn + '.vml"/>', '<Relationship Id="' + r2 + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments' + nn + '.xml"/>');
+        out += '<legacyDrawing r:id="' + r1 + '"/>';
+        const list = nks.map((k) => { const r = Math.floor(+k / MAXC); return { r, c: +k - r * MAXC, t: sh.notes[k] }; }).sort((a, b) => a.r - b.r || a.c - b.c);
+        noteFiles.push(['xl/comments' + nn + '.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><authors><author>Amajing Sheet</author></authors><commentList>' + list.map((n) => '<comment ref="' + FX.addr(n.r, n.c) + '" authorId="0"><text><t xml:space="preserve">' + esc(n.t) + '</t></text></comment>').join('') + '</commentList></comments>']);
+        noteFiles.push(['xl/drawings/vmlDrawing' + nn + '.vml', '<xml xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><o:shapelayout v:ext="edit"><o:idmap v:ext="edit" data="' + nn + '"/></o:shapelayout><v:shapetype id="_x0000_t202" coordsize="21600,21600" o:spt="202" path="m,l,21600r21600,l21600,xe"><v:stroke joinstyle="miter"/><v:path gradientshapeok="t" o:connecttype="rect"/></v:shapetype>' +
+          list.map((n, j) => '<v:shape id="_x0000_s' + (nn * 1024 + j + 1) + '" type="#_x0000_t202" style="position:absolute;margin-left:80pt;margin-top:2pt;width:108pt;height:60pt;z-index:' + (j + 1) + ';visibility:hidden" fillcolor="#ffffe1" o:insetmode="auto"><v:fill color2="#ffffe1"/><v:shadow on="t" color="black" obscured="t"/><v:path o:connecttype="none"/><v:textbox style="mso-direction-alt:auto"><div style="text-align:left"></div></v:textbox><x:ClientData ObjectType="Note"><x:MoveWithCells/><x:SizeWithCells/><x:Anchor>' + [n.c + 1, 15, Math.max(0, n.r - 1), 10, n.c + 3, 15, n.r + 3, 4].join(', ') + '</x:Anchor><x:AutoFill>False</x:AutoFill><x:Row>' + n.r + '</x:Row><x:Column>' + n.c + '</x:Column></x:ClientData></v:shape>').join('') + '</xml>']);
       }
       out += '</worksheet>';
       sheetXml.push(out);
     });
 
     const n = wb.sheets.length;
-    const ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' + [...mediaExt].map((e) => '<Default Extension="' + e + '" ContentType="' + ({ png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp' })[e] + '"/>').join('') +
+    const ct = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' + (noteNo ? '<Default Extension="vml" ContentType="application/vnd.openxmlformats-officedocument.vmlDrawing"/>' : '') + [...mediaExt].map((e) => '<Default Extension="' + e + '" ContentType="' + ({ png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', bmp: 'image/bmp' })[e] + '"/>').join('') +
       '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
       wb.sheets.map((_, i) => '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('') +
       '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
       '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>' +
       drawings.map((d) => '<Override PartName="/xl/drawings/drawing' + d.dn + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>' + d.items.filter((it) => !it.pic).map((it) => '<Override PartName="/xl/charts/chart' + it.no + '.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>').join('')).join('') +
+      noteFiles.filter((x) => /comments\d+\.xml$/.test(x[0])).map((x) => '<Override PartName="/' + x[0] + '" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>').join('') +
       '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>';
     files.push(['[Content_Types].xml', ct]);
     files.push(['_rels/.rels', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>']);
@@ -614,8 +719,9 @@
       '<Relationship Id="rId' + (n + 2) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/></Relationships>']);
     sheetXml.forEach((x, i) => files.push(['xl/worksheets/sheet' + (i + 1) + '.xml', x]));
     const RELS = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">';
+    sRels.forEach((rl, i) => { if (rl.length) files.push(['xl/worksheets/_rels/sheet' + (i + 1) + '.xml.rels', RELS + rl.join('') + '</Relationships>']); });
+    for (const nf of noteFiles) files.push(nf);
     for (const d of drawings) {
-      files.push(['xl/worksheets/_rels/sheet' + (d.si + 1) + '.xml.rels', RELS + '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing' + d.dn + '.xml"/></Relationships>']);
       files.push(['xl/drawings/drawing' + d.dn + '.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">' + d.items.map((it) => it.anchor).join('') + '</xdr:wsDr>']);
       files.push(['xl/drawings/_rels/drawing' + d.dn + '.xml.rels', RELS + d.items.map((it, j) => (it.pic ? '<Relationship Id="rId' + (j + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/' + it.media + '"/>' : '<Relationship Id="rId' + (j + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart' + it.no + '.xml"/>')).join('') + '</Relationships>']);
       for (const it of d.items) files.push(it.pic ? ['xl/media/' + it.media, it.bytes] : ['xl/charts/chart' + it.no + '.xml', it.xml]);
@@ -627,7 +733,7 @@
       '<borders count="' + borders.length + '">' + borders.join('') + '</borders>' +
       '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
       '<cellXfs count="' + xfs.length + '">' + xfs.join('') + '</cellXfs>' +
-      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
+      '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' + (dxfs.length ? '<dxfs count="' + dxfs.length + '">' + dxfs.join('') + '</dxfs>' : '') + '</styleSheet>';
     files.push(['xl/styles.xml', stylesXml]);
     files.push(['xl/sharedStrings.xml', '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="' + sst.length + '" uniqueCount="' + sst.length + '">' +
       sst.map((s) => '<si><t' + (/^\s|\s$|\n/.test(s) ? ' xml:space="preserve"' : '') + '>' + esc(s) + '</t></si>').join('') + '</sst>']);

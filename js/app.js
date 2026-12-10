@@ -39,7 +39,7 @@
   });
 
   // ================= model =================
-  function newSheet(name) { return { name, cells: new Map(), colW: {}, rowH: {}, colHidden: {}, rowHidden: {}, rowUser: {}, merges: [], freeze: { r: 0, c: 0 }, defW: DEF_W, defH: DEF_H, filter: null, fh: [], charts: [] }; }
+  function newSheet(name) { return { name, cells: new Map(), colW: {}, rowH: {}, colHidden: {}, rowHidden: {}, rowUser: {}, merges: [], freeze: { r: 0, c: 0 }, defW: DEF_W, defH: DEF_H, filter: null, fh: [], charts: [], cf: [], dv: [], notes: {} }; }
   function normSheet(s) {
     const d = newSheet(s.name || 'Sheet');
     for (const k of Object.keys(d)) if (s[k] !== undefined && s[k] !== null) d[k] = s[k];
@@ -75,7 +75,7 @@
   function snapshot() {
     return {
       active: si, sel: { ...sel },
-      sheets: wb.sheets.map((s) => ({ ...s, cells: new Map(s.cells), colW: { ...s.colW }, rowH: { ...s.rowH }, colHidden: { ...s.colHidden }, rowHidden: { ...s.rowHidden }, rowUser: { ...s.rowUser }, merges: s.merges.map((m) => ({ ...m })), freeze: { ...s.freeze }, filter: s.filter ? JSON.parse(JSON.stringify(s.filter)) : null, fh: (s.fh || []).slice(), charts: (s.charts || []).map((c) => (c.kind === 'img' ? { ...c, a: { ...c.a } } : JSON.parse(JSON.stringify(c)))) })),
+      sheets: wb.sheets.map((s) => ({ ...s, cells: new Map(s.cells), colW: { ...s.colW }, rowH: { ...s.rowH }, colHidden: { ...s.colHidden }, rowHidden: { ...s.rowHidden }, rowUser: { ...s.rowUser }, merges: s.merges.map((m) => ({ ...m })), freeze: { ...s.freeze }, filter: s.filter ? JSON.parse(JSON.stringify(s.filter)) : null, fh: (s.fh || []).slice(), cf: JSON.parse(JSON.stringify(s.cf || [])), dv: JSON.parse(JSON.stringify(s.dv || [])), notes: { ...(s.notes || {}) }, charts: (s.charts || []).map((c) => (c.kind === 'img' ? { ...c, a: { ...c.a } } : JSON.parse(JSON.stringify(c)))) })),
     };
   }
   function pushUndo() {
@@ -262,7 +262,7 @@
     if (v.fr) ctx.fillRect(0, HH + v.fh - px, v.W, 2 * px * Math.max(1, Math.round(dpr)));
     if (v.fc) ctx.fillRect(hw + v.fw - px, 0, 2 * px * Math.max(1, Math.round(dpr)), v.H);
     drawCharts(v);
-    positionImgBar(v);
+    positionImgBar(v); positionDvBtn(); positionNotePop();
     if (edit) positionEditor();
   }
 
@@ -302,6 +302,16 @@
       ctx.strokeStyle = '#e1e4e8'; ctx.lineWidth = px; ctx.strokeRect(snap(x - px), snap(y - px), w, h);
       if (hasContent(cell)) texts.push([m.r1, m.c1, cell, st, { x, y, w, h }]);
       if (st.bd) bordered.push([m.r1, m.c1, st.bd, { x, y, w, h }]);
+    }
+    // format bersyarat: isi warna / batang data, lalu warna teks
+    if (sh.cf && sh.cf.length) {
+      for (const t of texts) {
+        const cf = cfFor(sh, t[0], t[1]); if (!cf) continue; const mr = t[4];
+        const x = mr ? mr.x : X(t[1]); const y = mr ? mr.y : Y(t[0]); const w = mr ? mr.w : colWidth(sh, t[1]); const h = mr ? mr.h : rowHeight(sh, t[0]);
+        if (cf.bg) { ctx.fillStyle = cf.bg; ctx.fillRect(x, y, w - px, h - px); }
+        if (cf.bar) { const bw = Math.max(2, (w - 5) * cf.bar); const gr = ctx.createLinearGradient(x, 0, x + bw, 0); gr.addColorStop(0, cf.barColor); gr.addColorStop(1, cf.barColor + '55'); ctx.fillStyle = gr; ctx.fillRect(x + 2, y + 2, bw, h - 5); }
+        if (cf.fc || cf.b || cf.bg) t[3] = { ...t[3], bg: cf.bg || t[3].bg, fc: cf.fc || t[3].fc, b: cf.b || t[3].b };
+      }
     }
     // gambar: di bawah teks (semi transparan, garis sel tetap tampak) lalu gambar di dalam sel
     const imgs = sh.charts && sh.charts.length ? sheetImgs(sh) : [];
@@ -378,6 +388,7 @@
         ctx.beginPath(); ctx.moveTo(bx + 4.5, by + 6.5); ctx.lineTo(bx + 11.5, by + 6.5); ctx.lineTo(bx + 8, by + 10.5); ctx.closePath(); ctx.fill();
       }
     }
+    drawNoteMarks(sh, g, X, Y);
     drawOverlays(g, v, X, Y, px);
     ctx.restore();
   }
@@ -583,6 +594,7 @@
   }
   function commitEdit(dr, dc) {
     if (!edit) return;
+    if (edit.text !== edit.orig && !dvAllows(edit.si, edit.r, edit.c, edit.text)) { toast(L('Isian tidak ada di daftar pilihan sel ini. Pilih dari tombol ▾ atau Esc untuk batal.', 'That entry is not in the dropdown list for this cell. Pick from the ▾ button or press Esc to cancel.'), 4000); return; }
     const e = edit; edit = null;
     hideEditor();
     if (e.text !== e.orig) {
@@ -850,6 +862,8 @@
       sh.charts = sh.charts.map((ch) => { const a = { ...ch.a }; let p = a[k]; if (delta > 0) { if (p >= at) p += delta; } else if (p >= at && p < at - delta) { p = at; a[dk] = 0; } else if (p >= at) p += delta; a[k] = Math.max(0, p); return { ...ch, a }; });
     }
     for (const s2 of wb.sheets) if (s2.charts && s2.charts.length) s2.charts = s2.charts.map((ch) => mapChartRefs(ch, viaFormula((f) => FX.structuralFormula(f, s2.name, sh.name, axis, at, delta))));
+    shiftRules(sh, axis, at, delta);
+    mapDvRefs(viaFormula((f) => FX.structuralFormula(f, '', sh.name, axis, at, delta)));
     sh._nR = 0; sh._nC = 0;
   }
   function insertRows(below) {
@@ -1283,6 +1297,7 @@
     pushUndo();
     for (const s of wb.sheets) for (const [k, cell] of s.cells) if (cell.f) { const nf = FX.renameSheetInFormula(cell.f, old, name); if (nf !== cell.f) s.cells.set(k, { ...cell, f: nf }); }
     for (const s of wb.sheets) if (s.charts && s.charts.length) s.charts = s.charts.map((ch) => mapChartRefs(ch, viaFormula((f) => FX.renameSheetInFormula(f, old, name))));
+    mapDvRefs(viaFormula((f) => FX.renameSheetInFormula(f, old, name)));
     wb.sheets[i].name = name; changed(); renderTabs();
   }
   function deleteSheet(i) {
@@ -1297,7 +1312,7 @@
   }
   function duplicateSheet(i) {
     pushUndo(); const s = wb.sheets[i];
-    const copy = { ...s, name: uniqueName(s.name + ' salinan'), cells: new Map(s.cells), colW: { ...s.colW }, rowH: { ...s.rowH }, colHidden: { ...s.colHidden }, rowHidden: { ...s.rowHidden }, rowUser: { ...s.rowUser }, merges: s.merges.map((m) => ({ ...m })), freeze: { ...s.freeze }, filter: s.filter ? JSON.parse(JSON.stringify(s.filter)) : null, fh: (s.fh || []).slice() };
+    const copy = { ...s, name: uniqueName(s.name + ' salinan'), cells: new Map(s.cells), colW: { ...s.colW }, rowH: { ...s.rowH }, colHidden: { ...s.colHidden }, rowHidden: { ...s.rowHidden }, rowUser: { ...s.rowUser }, merges: s.merges.map((m) => ({ ...m })), freeze: { ...s.freeze }, filter: s.filter ? JSON.parse(JSON.stringify(s.filter)) : null, fh: (s.fh || []).slice(), cf: JSON.parse(JSON.stringify(s.cf || [])), dv: JSON.parse(JSON.stringify(s.dv || [])), notes: { ...(s.notes || {}) } };
     copy.charts = (s.charts || []).map((ch) => ({ ...mapChartRefs(JSON.parse(JSON.stringify(ch)), viaFormula((f) => FX.renameSheetInFormula(f, s.name, copy.name))), id: chartId() }));
     wb.sheets.splice(i + 1, 0, copy); changed(); switchSheet(i + 1);
   }
@@ -1415,13 +1430,14 @@
       ['Cari & ganti', () => openFind(true), false, 'Ctrl+H'],
     ],
     sisip: () => [
-      ['Gambar…', insertImage], ['Grafik…', () => chartDialog()], '-',
+      ['Gambar…', insertImage], ['Grafik…', () => chartDialog()], [noteAt(S(), sel.ar, sel.ac) ? 'Edit catatan…' : 'Catatan…', () => noteDialog(), false, 'Shift+F2'], '-',
       ['Baris di atas', () => insertRows(false)], ['Baris di bawah', () => insertRows(true)], ['Kolom di kiri', () => insertCols(false)], ['Kolom di kanan', () => insertCols(true)], '-',
       ['Sheet baru', addSheet], ['Fungsi…', fnDialog], ['Tanggal hari ini', () => insertNow('date'), false, 'Ctrl+;'], ['Jam sekarang', () => insertNow('time'), false, 'Ctrl+Shift+;'],
     ],
     format: () => [
       ['Tebal', () => toggleStyle('b'), false, 'Ctrl+B'], ['Miring', () => toggleStyle('i'), false, 'Ctrl+I'], ['Garis bawah', () => toggleStyle('u'), false, 'Ctrl+U'], ['Coret', () => toggleStyle('s')], '-',
       ['Format angka kustom…', customFmtDialog], ['Garis tepi…', () => bordersMenu(innerWidth / 2 - 100, 140)], ['Gabung / lepas sel', toggleMerge], ['Bungkus teks', toggleWrap], '-',
+      ['Format bersyarat…', cfDialog], ['Hapus format bersyarat di pilihan', clearCfSel, !(S().cf && S().cf.length)], '-',
       ['Lebar kolom…', () => sizeDialog('c')], ['Tinggi baris…', () => sizeDialog('r')], ['Sesuaikan lebar kolom otomatis', autoFitSelCols], '-',
       ['Sembunyikan baris', () => hideRowsCols('r', true)], ['Tampilkan baris', () => hideRowsCols('r', false)], ['Sembunyikan kolom', () => hideRowsCols('c', true)], ['Tampilkan kolom', () => hideRowsCols('c', false)], '-',
       ['Hapus format', () => clearRange('format')],
@@ -1429,6 +1445,7 @@
     data: () => [
       ['Urutkan A→Z / kecil→besar', () => sortCmd(true)], ['Urutkan Z→A / besar→kecil', () => sortCmd(false)], '-',
       [S().filter ? 'Matikan filter' : 'Pasang filter', toggleFilter], ['Hapus baris duplikat…', dedupeDialog], '-',
+      ['Daftar pilihan (dropdown)…', dvDialog], ['Format bersyarat…', cfDialog], '-',
       ['Bekukan baris atas', () => setFreeze(1, 0)], ['Bekukan kolom pertama', () => setFreeze(0, 1)], ['Bekukan sampai sel aktif', () => setFreeze(sel.ar, sel.ac)], ['Lepas bekuan', () => setFreeze(0, 0), !(S().freeze.r || S().freeze.c)],
     ],
     bantuan: () => [['Bahasa / Language', () => { const r = document.querySelector('[data-menu="bantuan"]').getBoundingClientRect(); langMenu(r.left, r.bottom + 2); }], '-', ['Pintasan keyboard', keysDialog], ['Daftar fungsi', fnDialog], ['Tentang Amajing Sheet', aboutDialog]],
@@ -1867,6 +1884,7 @@
     const tw = chartTip.offsetWidth; chartTip.style.left = Math.min(innerWidth - tw - 6, e.clientX + 14) + 'px'; chartTip.style.top = Math.max(4, e.clientY - 34) + 'px';
   });
   chartLayer.addEventListener('pointerleave', () => { chartTip.hidden = true; }, true);
+  scroller.addEventListener('pointerleave', () => { if (hoverCell) { hoverCell = null; positionNotePop(); } });
   chartLayer.addEventListener('wheel', (e) => {
     if (!e.target.closest('.chart')) return;
     e.preventDefault();
@@ -1979,6 +1997,321 @@
     const k = Math.min(W / nw, H / nh); const iw = nw * k; const ih = nh * k;
     return { x: (w - iw) / 2, y: (h - ih) / 2, w: iw, h: ih };
   }
+  // ================= format bersyarat, daftar pilihan, catatan =================
+  // sh.cf = [{ ranges:[{r1,c1,r2,c2}], type, v1, v2, fmt:{bg,fc,b}, colors:[], color }]  — urutan = prioritas
+  // sh.dv = [{ ranges, list:[...] | src:'Sheet!$A$1:$A$5', strict }]   sh.notes = { KEY: 'teks' }
+  function parseSqref(s) {
+    const out = [];
+    for (const p of String(s || '').replace(/\$/g, '').trim().split(/[\s,;]+/)) {
+      let m = /^([A-Z]{1,3})(\d+)(?::([A-Z]{1,3})(\d+))?$/i.exec(p);
+      if (m) { const r1 = +m[2] - 1; const c1 = FX.colIndex(m[1].toUpperCase()); const r2 = m[3] ? +m[4] - 1 : r1; const c2 = m[3] ? FX.colIndex(m[3].toUpperCase()) : c1; out.push({ r1: Math.min(r1, r2), c1: Math.min(c1, c2), r2: Math.max(r1, r2), c2: Math.max(c1, c2) }); continue; }
+      m = /^([A-Z]{1,3}):([A-Z]{1,3})$/i.exec(p);
+      if (m) { const a = FX.colIndex(m[1].toUpperCase()); const b = FX.colIndex(m[2].toUpperCase()); out.push({ r1: 0, c1: Math.min(a, b), r2: MAXR - 1, c2: Math.max(a, b) }); continue; }
+      m = /^(\d+):(\d+)$/.exec(p);
+      if (m) { out.push({ r1: Math.min(+m[1], +m[2]) - 1, c1: 0, r2: Math.max(+m[1], +m[2]) - 1, c2: MAXC - 1 }); continue; }
+      return null;
+    }
+    return out.length ? out : null;
+  }
+  const sqrefText = (ranges) => ranges.map((g) => (g.r1 === 0 && g.r2 >= MAXR - 1 ? FX.colName(g.c1) + ':' + FX.colName(g.c2) : g.c1 === 0 && g.c2 >= MAXC - 1 ? (g.r1 + 1) + ':' + (g.r2 + 1) : FX.rangeAddr(g.r1, g.c1, g.r2, g.c2))).join(' ');
+  const inRanges = (ranges, r, c) => ranges.some((g) => r >= g.r1 && r <= g.r2 && c >= g.c1 && c <= g.c2);
+  const overlaps = (a, b) => a.r1 <= b.r2 && a.r2 >= b.r1 && a.c1 <= b.c2 && a.c2 >= b.c1;
+  const selRanges = () => { const g = selRange(); const e = isFullCols(g) || isFullRows(g) ? g : effRange(g); return [{ r1: e.r1, c1: e.c1, r2: e.r2, c2: e.c2 }]; };
+  /** geser rentang aturan saat baris/kolom disisip/dihapus */
+  function shiftRules(sh, axis, at, delta) {
+    const k1 = axis === 'r' ? 'r1' : 'c1'; const k2 = axis === 'r' ? 'r2' : 'c2';
+    const adjR = (g) => {
+      let a = g[k1]; let b = g[k2];
+      if (delta > 0) { if (a >= at) a += delta; if (b >= at) b += delta; }
+      else { const n = -delta; const end = at + n - 1; if (a >= at && b <= end) return null; if (a > end) a -= n; else if (a >= at) a = at; if (b > end) b -= n; else if (b >= at) b = at - 1; if (b < a) return null; }
+      const lim = (axis === 'r' ? MAXR : MAXC) - 1; const o = { ...g }; o[k1] = Math.min(a, lim); o[k2] = Math.min(b, lim); return o;
+    };
+    const fix = (list) => (list || []).map((x) => ({ ...x, ranges: x.ranges.map(adjR).filter(Boolean) })).filter((x) => x.ranges.length);
+    sh.cf = fix(sh.cf); sh.dv = fix(sh.dv);
+    if (sh.notes) {
+      const n = {};
+      for (const [k, t] of Object.entries(sh.notes)) { let r = Math.floor(+k / MAXC); let c = +k - r * MAXC; let p = axis === 'r' ? r : c; if (delta < 0 && p >= at && p < at - delta) continue; if (p >= at) p += delta; if (axis === 'r') r = p; else c = p; n[KEY(r, c)] = t; }
+      sh.notes = n;
+    }
+  }
+  function mapDvRefs(fn) { for (const s of wb.sheets) if (s.dv && s.dv.length) s.dv = s.dv.map((d) => (d.src ? { ...d, src: fn(d.src) } : d)).filter((d) => !d.src || !/#REF!/.test(d.src)); }
+
+  // ---------- format bersyarat ----------
+  const CF_FMT = {
+    red: { bg: '#FFC7CE', fc: '#9C0006' }, yellow: { bg: '#FFEB9C', fc: '#9C5700' }, green: { bg: '#C6EFCE', fc: '#006100' },
+    blue: { bg: '#DDEBF7', fc: '#1F4E78' }, redText: { fc: '#C00000' }, bold: { b: 1 },
+  };
+  const CF_FMT_NAMES = { red: 'Isi merah muda, teks merah tua', yellow: 'Isi kuning, teks kuning tua', green: 'Isi hijau, teks hijau tua', blue: 'Isi biru muda, teks biru tua', redText: 'Teks merah', bold: 'Teks tebal' };
+  const CF_FMT_EN = { red: 'Light red fill, dark red text', yellow: 'Yellow fill, dark yellow text', green: 'Green fill, dark green text', blue: 'Light blue fill, dark blue text', redText: 'Red text', bold: 'Bold text' };
+  const CF_SCALES = { scale3: ['#F8696B', '#FFEB84', '#63BE7B'], scale3r: ['#63BE7B', '#FFEB84', '#F8696B'], scale2: ['#FFFFFF', '#63BE7B'] };
+  const CF_TYPES = [
+    ['Sorot sel', [['gt', 'Lebih besar dari'], ['lt', 'Lebih kecil dari'], ['between', 'Di antara'], ['eq', 'Sama dengan'], ['text', 'Teks berisi'], ['dup', 'Nilai duplikat'], ['uniq', 'Nilai unik']]],
+    ['Atas / bawah', [['top', 'N teratas'], ['bottom', 'N terbawah'], ['above', 'Di atas rata-rata'], ['below', 'Di bawah rata-rata']]],
+    ['Warna & batang', [['scale3', 'Skala warna merah → kuning → hijau'], ['scale3r', 'Skala warna hijau → kuning → merah'], ['scale2', 'Skala warna putih → hijau'], ['bar', 'Batang data biru'], ['barg', 'Batang data hijau'], ['baro', 'Batang data oranye']]],
+  ];
+  const BAR_COLORS = { bar: '#638EC6', barg: '#63BE7B', baro: '#FFB628' };
+  let cfCache = { key: '', stats: new Map() };
+  function cfStats(rule) {
+    const key = engine.gen + ':' + si;
+    if (cfCache.key !== key) cfCache = { key, stats: new Map() };
+    let s = cfCache.stats.get(rule); if (s) return s;
+    const b = engine.bounds(si); const nums = []; const counts = new Map(); let seen = 0;
+    for (const g of rule.ranges) {
+      const r2 = Math.min(g.r2, b.r); const c2 = Math.min(g.c2, b.c);
+      for (let r = g.r1; r <= r2 && seen < 300000; r++) for (let c = g.c1; c <= c2; c++) {
+        seen++; const v = engine.value(si, r, c);
+        if (v === null || v === undefined || v === '') continue;
+        if (typeof v === 'number') nums.push(v);
+        const k = typeof v === 'string' ? 's' + v.toLowerCase() : 'n' + String(v);
+        counts.set(k, (counts.get(k) || 0) + 1);
+      }
+    }
+    nums.sort((x, y) => x - y);
+    const n = nums.length; const sum = nums.reduce((a, x) => a + x, 0);
+    const N = Math.max(1, +rule.v1 || 10); const cnt = rule.pct ? Math.max(1, Math.floor(n * N / 100)) : N;
+    s = { min: nums[0], max: nums[n - 1], mid: n ? (n % 2 ? nums[(n - 1) / 2] : (nums[n / 2 - 1] + nums[n / 2]) / 2) : 0, avg: n ? sum / n : 0, counts, top: n ? nums[Math.max(0, n - cnt)] : Infinity, bottom: n ? nums[Math.min(n - 1, cnt - 1)] : -Infinity };
+    cfCache.stats.set(rule, s); return s;
+  }
+  const hex2rgb = (h) => { h = String(h).replace('#', ''); if (h.length === 8) h = h.slice(2); return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]; };
+  const mix = (a, b, t) => { const x = hex2rgb(a); const y = hex2rgb(b); return '#' + x.map((v, i) => Math.round(v + (y[i] - v) * t).toString(16).padStart(2, '0')).join(''); };
+  const numOrText = (x) => (x !== '' && x != null && !isNaN(+String(x).replace(',', '.')) ? +String(x).replace(',', '.') : String(x == null ? '' : x));
+  function cfApply(rule, v) {
+    if (v === null || v === undefined || v === '' || FX.isErr(v)) return null;
+    const t = rule.type; const isNum = typeof v === 'number';
+    const fmt = () => rule.fmt || CF_FMT.red;
+    if (t === 'gt' || t === 'lt' || t === 'ge' || t === 'le' || t === 'between' || t === 'notBetween' || t === 'eq' || t === 'ne') {
+      const a = numOrText(rule.v1); const b = numOrText(rule.v2);
+      if (t === 'eq' || t === 'ne') { const same = typeof a === 'number' && isNum ? v === a : String(v).toLowerCase() === String(a).toLowerCase(); return (t === 'eq' ? same : !same) ? fmt() : null; }
+      if (!isNum || typeof a !== 'number') return null;
+      if (t === 'gt') return v > a ? fmt() : null; if (t === 'lt') return v < a ? fmt() : null;
+      if (t === 'ge') return v >= a ? fmt() : null; if (t === 'le') return v <= a ? fmt() : null;
+      if (typeof b !== 'number') return null; const lo = Math.min(a, b); const hi = Math.max(a, b); const inn = v >= lo && v <= hi;
+      return (t === 'between' ? inn : !inn) ? fmt() : null;
+    }
+    if (t === 'text') { const q = String(rule.v1 || '').toLowerCase(); return q && String(v).toLowerCase().includes(q) ? fmt() : null; }
+    const s = cfStats(rule);
+    if (t === 'dup' || t === 'uniq') { const k = typeof v === 'string' ? 's' + v.toLowerCase() : 'n' + String(v); const c = s.counts.get(k) || 0; return (t === 'dup' ? c > 1 : c === 1) ? fmt() : null; }
+    if (!isNum) return null;
+    if (t === 'top') return v >= s.top ? fmt() : null;
+    if (t === 'bottom') return v <= s.bottom ? fmt() : null;
+    if (t === 'above') return v > s.avg ? fmt() : null;
+    if (t === 'below') return v < s.avg ? fmt() : null;
+    if (t === 'scale') {
+      const cols = rule.colors || CF_SCALES.scale3; if (s.max === s.min) return { bg: cols[cols.length - 1] };
+      if (cols.length >= 3) { if (v <= s.mid) return { bg: mix(cols[0], cols[1], s.mid === s.min ? 1 : (v - s.min) / (s.mid - s.min)) }; return { bg: mix(cols[1], cols[2], s.max === s.mid ? 1 : (v - s.mid) / (s.max - s.mid)) }; }
+      return { bg: mix(cols[0], cols[1], (v - s.min) / (s.max - s.min)) };
+    }
+    if (t === 'bar') { const lo = Math.min(0, s.min); const span = s.max - lo; return { bar: span > 0 ? Math.max(0.03, (v - lo) / span) : 1, barColor: rule.color || BAR_COLORS.bar }; }
+    return null;
+  }
+  /** gaya tambahan dari format bersyarat untuk sel (r,c) pada sheet aktif; aturan pertama yang cocok menang */
+  function cfFor(sh, r, c) {
+    if (!sh.cf || !sh.cf.length) return null;
+    let out = null; let v; let got = false;
+    for (const rule of sh.cf) {
+      if (!inRanges(rule.ranges, r, c)) continue;
+      if (!got) { v = engine.value(si, r, c); got = true; }
+      const res = cfApply(rule, v); if (res) out = { ...res, ...(out || {}) };
+    }
+    return out;
+  }
+  function cfDescribe(rule) {
+    const name = (k) => { for (const [, l] of CF_TYPES) for (const [id, txt] of l) if (id === k) return L(txt, CF_EN[txt] || txt); return k; };
+    const t = rule.type;
+    if (t === 'scale') return L('Skala warna', 'Color scale');
+    if (t === 'bar') return L('Batang data', 'Data bar');
+    const extra = { gt: ' ' + rule.v1, lt: ' ' + rule.v1, ge: ' ≥ ' + rule.v1, le: ' ≤ ' + rule.v1, eq: ' ' + rule.v1, ne: ' ≠ ' + rule.v1, between: ' ' + rule.v1 + ' – ' + rule.v2, notBetween: ' ∉ ' + rule.v1 + ' – ' + rule.v2, text: ' "' + rule.v1 + '"', top: ' (' + (rule.v1 || 10) + (rule.pct ? '%' : '') + ')', bottom: ' (' + (rule.v1 || 10) + (rule.pct ? '%' : '') + ')' }[t] || '';
+    return ({ ge: L('Lebih besar/sama', 'Greater or equal'), le: L('Lebih kecil/sama', 'Less or equal'), ne: L('Tidak sama dengan', 'Not equal'), notBetween: L('Di luar', 'Not between') }[t] || name(t)) + extra;
+  }
+  const CF_EN = {
+    'Sorot sel': 'Highlight cells', 'Lebih besar dari': 'Greater than', 'Lebih kecil dari': 'Less than', 'Di antara': 'Between', 'Sama dengan': 'Equal to', 'Teks berisi': 'Text contains', 'Nilai duplikat': 'Duplicate values', 'Nilai unik': 'Unique values',
+    'Atas / bawah': 'Top / bottom', 'N teratas': 'Top N', 'N terbawah': 'Bottom N', 'Di atas rata-rata': 'Above average', 'Di bawah rata-rata': 'Below average',
+    'Warna & batang': 'Colors & bars', 'Skala warna merah → kuning → hijau': 'Color scale red → yellow → green', 'Skala warna hijau → kuning → merah': 'Color scale green → yellow → red', 'Skala warna putih → hijau': 'Color scale white → green',
+    'Batang data biru': 'Blue data bar', 'Batang data hijau': 'Green data bar', 'Batang data oranye': 'Orange data bar',
+  };
+  function cfDialog() {
+    if (edit) commitEdit();
+    const sh = S(); const target = selRanges();
+    const types = CF_TYPES.map(([grp, l]) => '<optgroup label="' + esc(L(grp, CF_EN[grp])) + '">' + l.map(([id, txt]) => '<option value="' + id + '">' + esc(L(txt, CF_EN[txt])) + '</option>').join('') + '</optgroup>').join('');
+    const fmts = Object.entries(CF_FMT_NAMES).map(([k, v]) => '<option value="' + k + '">' + esc(L(v, CF_FMT_EN[k])) + '</option>').join('');
+    modal('<h2>Format bersyarat</h2><label for="cfRange">Berlaku untuk sel</label><input type="text" id="cfRange" value="' + esc(sqrefText(target)) + '">' +
+      '<label for="cfType">Aturan</label><select id="cfType">' + types + '</select>' +
+      '<div class="ch-grid2" id="cfVals"><div><label for="cfV1" id="cfL1">Nilai</label><input type="text" id="cfV1"></div><div id="cfV2w"><label for="cfV2">Sampai</label><input type="text" id="cfV2"></div></div>' +
+      '<div id="cfFmtW"><label for="cfFmt">Format</label><select id="cfFmt">' + fmts + '</select></div>' +
+      '<p class="cf-prev" id="cfPrev">Contoh 123</p>' +
+      '<div class="row"><button class="btn primary" data-x="add">Tambah aturan</button></div>' +
+      '<h3 class="cf-h">Aturan di sheet ini</h3><ul class="cf-list" id="cfList"></ul>' +
+      '<div class="row"><button class="btn" data-x="close">Tutup</button></div>', true);
+    const upd = () => {
+      const t = $('cfType').value;
+      const needV = ['gt', 'lt', 'between', 'eq', 'text', 'top', 'bottom'].includes(t);
+      $('cfVals').style.display = needV ? '' : 'none'; $('cfV2w').style.display = t === 'between' ? '' : 'none';
+      $('cfL1').textContent = t === 'text' ? L('Teks', 'Text') : t === 'top' || t === 'bottom' ? L('Jumlah (N)', 'Count (N)') : t === 'between' ? L('Dari', 'From') : L('Nilai', 'Value');
+      if ((t === 'top' || t === 'bottom') && !$('cfV1').value) $('cfV1').value = '10';
+      const fmtOn = !/^(scale|bar)/.test(t); $('cfFmtW').style.display = fmtOn ? '' : 'none';
+      const p = $('cfPrev'); p.style.background = ''; p.style.color = ''; p.style.fontWeight = '';
+      if (fmtOn) { const f = CF_FMT[$('cfFmt').value]; p.style.background = f.bg || '#fff'; p.style.color = f.fc || ''; p.style.fontWeight = f.b ? '700' : ''; p.textContent = L('Contoh 123', 'Sample 123'); }
+      else if (CF_SCALES[t]) { p.style.background = 'linear-gradient(90deg,' + CF_SCALES[t].join(',') + ')'; p.textContent = ''; }
+      else { p.style.background = 'linear-gradient(90deg,' + BAR_COLORS[t] + ' 65%, #fff 65%)'; p.textContent = ''; }
+    };
+    const list = () => {
+      const rules = S().cf || [];
+      $('cfList').innerHTML = rules.length ? rules.map((r, i) => {
+        const f = r.type === 'scale' ? 'background:linear-gradient(90deg,' + (r.colors || CF_SCALES.scale3).join(',') + ')' : r.type === 'bar' ? 'background:linear-gradient(90deg,' + (r.color || BAR_COLORS.bar) + ' 65%,#fff 65%)' : 'background:' + ((r.fmt && r.fmt.bg) || '#fff') + ';color:' + ((r.fmt && r.fmt.fc) || 'inherit') + (r.fmt && r.fmt.b ? ';font-weight:700' : '');
+        return '<li><i class="sw" style="' + f + '">' + (/^(scale|bar)$/.test(r.type) ? '' : 'A') + '</i><span><b>' + esc(cfDescribe(r)) + '</b><small data-noi18n>' + esc(sqrefText(r.ranges)) + '</small></span>' +
+          '<button data-up="' + i + '" title="Naikkan prioritas"' + (i ? '' : ' disabled') + '>↑</button><button data-del="' + i + '" title="Hapus aturan">🗑</button></li>';
+      }).join('') : '<li class="empty">' + L('Belum ada aturan.', 'No rules yet.') + '</li>';
+    };
+    $('cfType').onchange = upd; $('cfFmt').onchange = upd; upd(); list();
+    $('modal').onclick = (e) => {
+      const del = e.target.closest('[data-del]'); const up = e.target.closest('[data-up]');
+      if (del) { pushUndo(); S().cf.splice(+del.dataset.del, 1); changed(); list(); return; }
+      if (up) { const i = +up.dataset.up; pushUndo(); const a = S().cf; [a[i - 1], a[i]] = [a[i], a[i - 1]]; changed(); list(); return; }
+      const b = e.target.closest('[data-x]'); if (!b) return;
+      if (b.dataset.x === 'close') { closeModal(); return; }
+      const ranges = parseSqref($('cfRange').value); if (!ranges) { toast(L('Alamat sel tidak dikenal. Contoh: B2:B20', 'Unknown cell address. Example: B2:B20')); return; }
+      const t = $('cfType').value; const v1 = $('cfV1').value.trim(); const v2 = $('cfV2').value.trim();
+      if (['gt', 'lt', 'between', 'eq', 'text'].includes(t) && v1 === '') { toast(L('Isi nilainya dulu', 'Enter a value first')); return; }
+      if (t === 'between' && v2 === '') { toast(L('Isi nilai "sampai" dulu', 'Enter the "to" value first')); return; }
+      let rule;
+      if (CF_SCALES[t]) rule = { ranges, type: 'scale', colors: CF_SCALES[t].slice() };
+      else if (BAR_COLORS[t]) rule = { ranges, type: 'bar', color: BAR_COLORS[t] };
+      else rule = { ranges, type: t, v1: t === 'top' || t === 'bottom' ? String(Math.max(1, parseInt(v1, 10) || 10)) : v1, v2, fmt: { ...CF_FMT[$('cfFmt').value] } };
+      pushUndo(); if (!S().cf) S().cf = []; S().cf.unshift(rule); changed(); list();
+      toast(L('Aturan ditambahkan', 'Rule added'));
+    };
+  }
+  function clearCfSel() {
+    const t = selRanges()[0]; const sh = S(); if (!sh.cf || !sh.cf.length) return toast(L('Tidak ada format bersyarat di sini', 'No conditional formatting here'));
+    pushUndo(); sh.cf = sh.cf.map((r) => ({ ...r, ranges: r.ranges.filter((g) => !overlaps(g, t)) })).filter((r) => r.ranges.length); changed();
+    toast(L('Format bersyarat di pilihan dihapus', 'Conditional formatting cleared from the selection'));
+  }
+
+  // ---------- daftar pilihan (dropdown) ----------
+  function dvAt(sh, r, c) { const m = mergeAt(sh, r, c); const rr = m ? m.r1 : r; const cc = m ? m.c1 : c; return (sh.dv || []).find((d) => inRanges(d.ranges, rr, cc)) || null; }
+  function dvOptions(d, sheetIdx) {
+    if (d.list) return d.list;
+    const g = readRef(d.src, sheetIdx == null ? si : sheetIdx); if (!g) return [];
+    const out = []; const seen = new Set();
+    for (const [r, c] of refCells(g, true)) { const t = cText(g.si, r, c); if (t !== '' && !seen.has(t.toLowerCase())) { seen.add(t.toLowerCase()); out.push(t); } if (out.length >= 500) break; }
+    return out;
+  }
+  function dvAllows(sheetIdx, r, c, text) {
+    const d = dvAt(wb.sheets[sheetIdx], r, c); if (!d || d.strict === false) return true;
+    const t = String(text).trim().toLowerCase(); if (!t) return true;
+    return dvOptions(d, sheetIdx).some((o) => String(o).trim().toLowerCase() === t);
+  }
+  const dvBtn = document.createElement('button'); dvBtn.className = 'dv-btn'; dvBtn.hidden = true; dvBtn.title = 'Pilih dari daftar (Alt+↓)';
+  dvBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg>'; gridWrap.appendChild(dvBtn);
+  dvBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); });
+  dvBtn.addEventListener('click', () => openDvMenu());
+  function openDvMenu() {
+    const sh = S(); const m = mergeAt(sh, sel.ar, sel.ac); const r = m ? m.r1 : sel.ar; const c = m ? m.c1 : sel.ac;
+    const d = dvAt(sh, r, c); if (!d) return;
+    if (edit) commitEdit();
+    const opts = dvOptions(d); const cur = displayText(si, r, c);
+    const rc = dvBtn.getBoundingClientRect(); const box = cellScreenRect(r, c);
+    const wr = gridWrap.getBoundingClientRect();
+    const items = opts.length ? opts.map((o) => [(String(o) === cur ? '✓ ' : '') + o, () => { pushUndo(); setInput(si, r, c, String(o)); changed(); focusGrid(); }]) : [[L('(daftar kosong)', '(empty list)'), () => {}, true]];
+    items.push('-', [L('Kosongkan sel', 'Clear cell'), () => { pushUndo(); setInput(si, r, c, ''); changed(); focusGrid(); }, !cur]);
+    menuEl.classList.add('dv-menu'); menuEl.setAttribute('data-noi18n', '');
+    openMenu(items, box ? wr.left + box.x : rc.left, (box ? wr.top + box.y + box.h : rc.bottom) + 2);
+    const clean = () => { menuEl.classList.remove('dv-menu'); menuEl.removeAttribute('data-noi18n'); };
+    setTimeout(() => { const ob = new MutationObserver(() => { if (menuEl.hidden) { clean(); ob.disconnect(); } }); ob.observe(menuEl, { attributes: true, attributeFilter: ['hidden'] }); }, 0);
+  }
+  /** posisi sel di layar (piksel relatif gridWrap), atau null bila tidak tampak */
+  function cellScreenRect(r, c) {
+    if (!geo) return null; const v = vp(); const b = cellBox(S(), r, c);
+    const x = (b.c1 < v.fc ? geo.hw + geo.colX[b.c1] : geo.hw + b.x - v.sx); const y = (b.r1 < v.fr ? HH + geo.rowY[b.r1] : HH + b.y - v.sy);
+    return { x: x * zoom, y: y * zoom, w: b.w * zoom, h: b.h * zoom };
+  }
+  function positionDvBtn() {
+    const sh = S(); const d = !edit && geo && !selChart ? dvAt(sh, sel.ar, sel.ac) : null;
+    if (!d) { dvBtn.hidden = true; return; }
+    const m = mergeAt(sh, sel.ar, sel.ac); const rc = cellScreenRect(m ? m.r1 : sel.ar, m ? m.c1 : sel.ac);
+    if (!rc || rc.x + rc.w < geo.hw * zoom || rc.y + rc.h < HH * zoom) { dvBtn.hidden = true; return; }
+    const s = Math.max(18, Math.min(24, rc.h - 2));
+    dvBtn.style.width = s + 'px'; dvBtn.style.height = s + 'px';
+    dvBtn.style.left = (rc.x + rc.w + 2) + 'px'; dvBtn.style.top = (rc.y + (rc.h - s) / 2) + 'px'; dvBtn.hidden = false;
+  }
+  function dvDialog() {
+    if (edit) commitEdit();
+    const sh = S(); const target = selRanges(); const cur = dvAt(sh, sel.ar, sel.ac);
+    const curTxt = cur ? (cur.list ? cur.list.join(', ') : '=' + cur.src) : '';
+    modal('<h2>Daftar pilihan (dropdown)</h2><label for="dvRange">Untuk sel</label><input type="text" id="dvRange" value="' + esc(sqrefText(cur && cur.ranges.some((g) => overlaps(g, target[0])) ? cur.ranges : target)) + '">' +
+      '<label for="dvSrc">Pilihan, dipisah koma — atau alamat sumber, mis. =$F$2:$F$10</label><input type="text" id="dvSrc" value="' + esc(curTxt) + '" placeholder="Ya, Tidak, Mungkin">' +
+      '<label class="check"><input type="checkbox" id="dvStrict"' + (!cur || cur.strict !== false ? ' checked' : '') + '> Tolak isian yang tidak ada di daftar</label>' +
+      '<div class="row">' + (cur ? '<button class="btn" data-x="del">Hapus daftar</button>' : '') + '<button class="btn" data-x="no">Batal</button><button class="btn primary" data-x="ok">Terapkan</button></div>');
+    $('dvSrc').focus();
+    $('modal').onclick = (e) => {
+      const b = e.target.closest('[data-x]'); if (!b) return;
+      if (b.dataset.x === 'no') { closeModal(); return; }
+      const ranges = parseSqref($('dvRange').value); if (!ranges) { toast(L('Alamat sel tidak dikenal. Contoh: B2:B20', 'Unknown cell address. Example: B2:B20')); return; }
+      const strip = (list) => (list || []).map((d) => ({ ...d, ranges: d.ranges.filter((g) => !ranges.some((n) => g.r1 >= n.r1 && g.r2 <= n.r2 && g.c1 >= n.c1 && g.c2 <= n.c2)) })).filter((d) => d.ranges.length);
+      if (b.dataset.x === 'del') { pushUndo(); S().dv = (S().dv || []).filter((d) => !d.ranges.some((g) => ranges.some((n) => overlaps(g, n)))); changed(); closeModal(); toast(L('Daftar pilihan dihapus', 'Dropdown list removed')); return; }
+      const raw = $('dvSrc').value.trim(); if (!raw) { toast(L('Isi pilihannya dulu', 'Enter the choices first')); return; }
+      const d = { ranges, strict: $('dvStrict').checked };
+      if (raw[0] === '=') {
+        const g = readRef(raw.slice(1), si); if (!g) { toast(L('Alamat sumber tidak dikenal. Contoh: =$F$2:$F$10', 'Unknown source address. Example: =$F$2:$F$10')); return; }
+        d.src = absRef(wb.sheets[g.si].name, g.r1, g.c1, g.r2, g.c2);
+      } else d.list = splitList(raw);
+      if (d.list && !d.list.length) { toast(L('Isi pilihannya dulu', 'Enter the choices first')); return; }
+      pushUndo(); const s2 = S(); s2.dv = [d, ...strip(s2.dv)]; changed(); closeModal();
+      toast(L('Daftar pilihan dipasang. Klik tombol ▾ di samping sel.', 'Dropdown list added. Click the ▾ button next to the cell.'), 3500);
+    };
+  }
+  function splitList(raw) { const out = []; let q = false; let cur = ''; for (const ch of raw) { if (ch === '"') { q = !q; continue; } if (!q && (ch === ',' || ch === ';' || ch === '\n')) { out.push(cur); cur = ''; } else cur += ch; } out.push(cur); return out.map((x) => x.trim()).filter(Boolean).slice(0, 500); }
+
+  // ---------- catatan ----------
+  function noteKey(sh, r, c) { const m = mergeAt(sh, r, c); return KEY(m ? m.r1 : r, m ? m.c1 : c); }
+  const noteAt = (sh, r, c) => (sh.notes ? sh.notes[noteKey(sh, r, c)] : undefined);
+  function noteDialog(r, c) {
+    if (edit) commitEdit();
+    const sh = S(); if (r == null) { r = sel.ar; c = sel.ac; }
+    const k = noteKey(sh, r, c); const cur = (sh.notes && sh.notes[k]) || '';
+    const rr = Math.floor(k / MAXC); const cc = k - rr * MAXC;
+    modal('<h2>' + (cur ? L('Edit catatan', 'Edit note') : L('Sisipkan catatan', 'Insert note')) + ' — <span data-noi18n>' + FX.addr(rr, cc) + '</span></h2><textarea id="noteTx" class="note-tx" rows="5" maxlength="2000"></textarea>' +
+      '<div class="row">' + (cur ? '<button class="btn" data-x="del">Hapus catatan</button>' : '') + '<button class="btn" data-x="no">Batal</button><button class="btn primary" data-x="ok">Simpan</button></div>');
+    const tx = $('noteTx'); tx.value = cur; tx.focus();
+    tx.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $('modal').querySelector('[data-x=ok]').click(); } };
+    $('modal').onclick = (e) => {
+      const b = e.target.closest('[data-x]'); if (!b) return;
+      if (b.dataset.x === 'no') { closeModal(); return; }
+      const txt = b.dataset.x === 'del' ? '' : tx.value.replace(/\s+$/, '');
+      pushUndo(); const s2 = S(); if (!s2.notes) s2.notes = {};
+      if (txt) s2.notes[k] = txt; else delete s2.notes[k];
+      changed(); closeModal();
+    };
+  }
+  function deleteNote(r, c) { const sh = S(); const k = noteKey(sh, r, c); if (!sh.notes || !sh.notes[k]) return; pushUndo(); delete sh.notes[k]; changed(); }
+  const notePop = document.createElement('div'); notePop.className = 'note-pop'; notePop.hidden = true; notePop.setAttribute('data-noi18n', ''); gridWrap.appendChild(notePop);
+  let hoverCell = null;
+  function positionNotePop() {
+    const sh = S(); let r = null; let c = null;
+    if (hoverCell && noteAt(sh, hoverCell.r, hoverCell.c)) { r = hoverCell.r; c = hoverCell.c; }
+    else if (!edit && !selChart && !pointer && noteAt(sh, sel.ar, sel.ac)) { r = sel.ar; c = sel.ac; }
+    if (r == null || !menuEl.hidden) { notePop.hidden = true; return; }
+    const m = mergeAt(sh, r, c); const rc = cellScreenRect(m ? m.r1 : r, m ? m.c1 : c);
+    if (!rc) { notePop.hidden = true; return; }
+    const t = noteAt(sh, r, c); if (notePop.textContent !== t) notePop.textContent = t;
+    notePop.hidden = false;
+    const W = gridWrap.clientWidth; const H = gridWrap.clientHeight; const pw = notePop.offsetWidth; const ph = notePop.offsetHeight;
+    let x = rc.x + rc.w + 8; if (x + pw > W - 4) x = Math.max(4, rc.x - pw - 8);
+    let y = rc.y; if (y + ph > H - 4) y = Math.max(HH * zoom, H - ph - 4);
+    notePop.style.left = x + 'px'; notePop.style.top = y + 'px';
+  }
+  function drawNoteMarks(sh, g, X, Y) {
+    if (!sh.notes) return;
+    ctx.fillStyle = '#d93025';
+    for (const k of Object.keys(sh.notes)) {
+      const r = Math.floor(+k / MAXC); const c = +k - r * MAXC;
+      if (r < g.r0 || r > g.r1 + 1 || c < g.c0 - 1 || c > g.c1 + 1) continue;
+      if (rowHeight(sh, r) === 0 || colWidth(sh, c) === 0) continue;
+      const b = cellBox(sh, r, c); const x = g.ox + b.x + b.w; const y = g.oy + b.y; const s = 6;
+      ctx.beginPath(); ctx.moveTo(x - s - 1, y); ctx.lineTo(x - 1, y); ctx.lineTo(x - 1, y + s); ctx.closePath(); ctx.fill();
+    }
+  }
+
   function cellBox(sh, r, c) {
     const m = mergeAt(sh, r, c); const r1 = m ? m.r1 : r; const c1 = m ? m.c1 : c; const r2 = m ? m.r2 : r; const c2 = m ? m.c2 : c;
     return { r1, c1, x: geo.colX[Math.min(c1, geo.nC)], y: geo.rowY[Math.min(r1, geo.nR)], w: geo.colX[Math.min(c2 + 1, geo.nC)] - geo.colX[Math.min(c1, geo.nC)], h: geo.rowY[Math.min(r2 + 1, geo.nR)] - geo.rowY[Math.min(r1, geo.nR)] };
@@ -2181,6 +2514,7 @@
   scroller.addEventListener('pointermove', (e) => {
     if (pointer || e.pointerType !== 'mouse') return;
     const h = hitAt(e.clientX, e.clientY); const rz = resizeHit(h);
+    const hc = h.zone === 'cell' ? { r: h.r, c: h.c } : null; if ((hc && hc.r) !== (hoverCell && hoverCell.r) || (hc && hc.c) !== (hoverCell && hoverCell.c)) { hoverCell = hc; positionNotePop(); }
     scroller.className = 'scroller' + (rz ? (rz.axis === 'c' ? ' resize-col' : ' resize-row') : fillHandleHit(h) ? ' fill-cursor' : h.zone === 'cell' ? ' cell-cursor' : '');
   });
   scroller.addEventListener('pointerdown', (e) => {
@@ -2316,6 +2650,7 @@
     if (isFullCols(ng)) items = [...common, ['Sisipkan kolom di kiri', () => insertCols(false)], ['Sisipkan kolom di kanan', () => insertCols(true)], ['Hapus kolom', deleteCols], ['Kosongkan kolom', () => clearRange('contents')], '-', ['Lebar kolom…', () => sizeDialog('c')], ['Sesuaikan lebar otomatis', autoFitSelCols], ['Sembunyikan kolom', () => hideRowsCols('c', true)], ['Tampilkan kolom tersembunyi', () => hideRowsCols('c', false)], '-', ['Urutkan A→Z', () => sortCmd(true)], ['Urutkan Z→A', () => sortCmd(false)]];
     else if (isFullRows(ng)) items = [...common, ['Sisipkan baris di atas', () => insertRows(false)], ['Sisipkan baris di bawah', () => insertRows(true)], ['Hapus baris', deleteRows], ['Kosongkan baris', () => clearRange('contents')], '-', ['Tinggi baris…', () => sizeDialog('r')], ['Sembunyikan baris', () => hideRowsCols('r', true)], ['Tampilkan baris tersembunyi', () => hideRowsCols('r', false)]];
     else items = [...common, ['Sisipkan baris di atas', () => insertRows(false)], ['Sisipkan kolom di kiri', () => insertCols(false)], ['Hapus baris', deleteRows], ['Hapus kolom', deleteCols], '-', ['Hapus isi', () => clearRange('contents'), false, 'Delete'], ['Hapus format', () => clearRange('format')], '-', ['Urutkan A→Z', () => sortCmd(true)], ['Urutkan Z→A', () => sortCmd(false)], [S().filter ? 'Matikan filter' : 'Pasang filter', toggleFilter], ['Gabung / lepas sel', toggleMerge], ['Format angka kustom…', customFmtDialog]];
+    if (h.zone === 'cell') { const hn = noteAt(S(), sel.ar, sel.ac); items.push('-', [hn ? 'Edit catatan…' : 'Sisipkan catatan…', () => noteDialog(), false, 'Shift+F2']); if (hn) items.push(['Hapus catatan', () => deleteNote(sel.ar, sel.ac)]); if (dvAt(S(), sel.ar, sel.ac)) items.push(['Pilih dari daftar', openDvMenu, false, 'Alt+↓']); }
     openMenu([...imgItems, ...items], e.clientX, e.clientY);
   });
   scroller.addEventListener('scroll', () => {
@@ -2386,6 +2721,7 @@
   function gridKey(e) {
     const ctrl = e.ctrlKey || e.metaKey; const k = e.key;
     if (!menuEl.hidden && k === 'Escape') { closeMenu(); return; }
+    if (k === 'ArrowDown' && e.altKey && dvAt(S(), sel.ar, sel.ac)) { e.preventDefault(); openDvMenu(); return; }
     const nav = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] }[k];
     if (selChart) {
       const ch = chartById(selChart);
@@ -2408,6 +2744,7 @@
     if (k === 'PageDown' || k === 'PageUp') { e.preventDefault(); const v = vp(); const rows = Math.max(1, Math.floor((v.H - HH) / (S().defH || DEF_H)) - 1); const d = k === 'PageDown' ? rows : -rows; if (e.altKey) { moveActive(0, d > 0 ? 8 : -8, e.shiftKey); } else { const r = Math.max(0, (e.shiftKey ? sel.er : sel.ar) + d); scroller.scrollTop += d * (S().defH || DEF_H) * zoom; if (e.shiftKey) { sel.er = r; grow(r, 0); selChanged(); } else setActive(r, sel.ac, true); scrollIntoView(r, sel.ac); } return; }
     if (k === 'Home') { e.preventDefault(); if (ctrl) setActive(S().freeze.r, S().freeze.c); else if (e.shiftKey) { sel.ec = 0; scrollIntoView(sel.er, 0); selChanged(); } else setActive(sel.ar, 0); return; }
     if (k === 'End' && ctrl) { e.preventDefault(); const b = engine.bounds(si); setActive(Math.max(0, b.r), Math.max(0, b.c)); return; }
+    if (k === 'F2' && e.shiftKey) { e.preventDefault(); noteDialog(); return; }
     if (k === 'F2') { e.preventDefault(); startEdit(null, 'edit'); return; }
     if (k === 'Delete') { e.preventDefault(); clearRange('contents'); return; }
     if (k === 'Backspace') { e.preventDefault(); startEdit('', 'enter'); return; }
@@ -2477,7 +2814,7 @@
       v: 1, name: wb.name, active: si, styles: wb.styles,
       sheets: wb.sheets.map((s, i) => ({
         name: s.name, cells: [...s.cells].map(([k, c]) => [k, c.cv !== undefined && typeof c.cv === 'object' ? { ...c, cv: undefined } : c]), colW: s.colW, rowH: s.rowH, colHidden: s.colHidden, rowHidden: s.rowHidden, rowUser: s.rowUser,
-        merges: s.merges, freeze: s.freeze, defW: s.defW, defH: s.defH, filter: s.filter, fh: s.fh, hidden: s.hidden, charts: s.charts || [], sel: i === si ? sel : s._sel,
+        merges: s.merges, freeze: s.freeze, defW: s.defW, defH: s.defH, filter: s.filter, fh: s.fh, hidden: s.hidden, charts: s.charts || [], cf: s.cf || [], dv: s.dv || [], notes: s.notes || {}, sel: i === si ? sel : s._sel,
       })),
     };
   }
@@ -2752,7 +3089,7 @@
     text: (ref) => { const t = FX.tokenize(ref)[0]; const s = t.sheet ? engine.api.findSheet(t.sheet) : si; return SF.formatValue(engine.value(s, t.r1, t.c1), styleOf(getCell(wb.sheets[s], t.r1, t.c1)).nf).t; },
     box: (ref) => { const t = FX.tokenize(ref)[0]; const v = vp(); const g = gridWrap.getBoundingClientRect(); const rc = cellRect(t.r1, t.c1, v); return { x: g.left + rc.x * zoom, y: g.top + rc.y * zoom, w: rc.w * zoom, h: rc.h * zoom, vw: innerWidth }; },
     select: (ref) => { const t = FX.tokenize(ref)[0]; setActive(t.r1, t.c1); sel.er = t.r2; sel.ec = t.c2; selChanged(); },
-    chartDialog, selectChart, chartData, addImage, setImgMode, imageItemsAtCell, cellImgAt: (r, c) => cellImgAt(S(), r, c), get selChart() { return selChart; }, buildXlsx, openFile, undo, redo, sortCmd, toggleFilter, insertRows, deleteRows, insertCols, deleteCols, doFill, toggleMerge, copySel, pasteInternal, pasteText, applyFilter, autoSum, loadDemo, setFreeze, switchSheet, addSheet, renameSheet, get edit() { return edit; }, get clip() { return clip; }, startEdit, commitEdit, editKey: (k) => editKey(k, editor),
+    chartDialog, selectChart, chartData, addImage, setImgMode, imageItemsAtCell, cellImgAt: (r, c) => cellImgAt(S(), r, c), cfFor: (r, c) => cfFor(S(), r, c), dvAt: (r, c) => dvAt(S(), r, c), dvOptions, dvAllows, noteAt: (r, c) => noteAt(S(), r, c), parseSqref, cfDialog, dvDialog, noteDialog, openDvMenu, get selChart() { return selChart; }, buildXlsx, openFile, undo, redo, sortCmd, toggleFilter, insertRows, deleteRows, insertCols, deleteCols, doFill, toggleMerge, copySel, pasteInternal, pasteText, applyFilter, autoSum, loadDemo, setFreeze, switchSheet, addSheet, renameSheet, get edit() { return edit; }, get clip() { return clip; }, startEdit, commitEdit, editKey: (k) => editKey(k, editor),
   };
   init();
 })();
